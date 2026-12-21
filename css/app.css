@@ -204,6 +204,8 @@ svg { flex: none; }
 .side-foot { margin-top: auto; padding: 12px 8px 2px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
 .side-foot .side-action { padding: 6px 8px; margin-left: -8px; width: calc(100% + 16px); }
 .side-note { font-size: 11px; color: var(--muted); padding: 0 2px; }
+.side-note a, .meta-line a { color: var(--accent); text-decoration: none; font-weight: 600; }
+.side-note a:hover, .meta-line a:hover { text-decoration: underline; }
 
 .sidebar-scrim { display: none; }
 

@@ -199,6 +199,7 @@
       '<div class="side-foot">' +
         '<button type="button" class="side-action theme-btn" data-act="cycle-theme" title="Temayı değiştir">' + themeIcon() + '<span>Tema: ' + THEME_LABELS[state.theme] + '</span></button>' +
         '<div class="side-note">' + (state.storageOk ? esc(state.data.cases.length + ' dosya · cihazda saklanıyor') : 'Depolama kullanılamıyor') + '</div>' +
+        '<div class="side-note side-author">Yazar: <a href="https://github.com/hasmetdurak" target="_blank" rel="noopener noreferrer">hasmetdurak</a></div>' +
       '</div>' +
     '</aside>';
   }
@@ -1339,6 +1340,10 @@
           'Son güncelleme: ' + esc(formatTimestamp(state.data.meta && state.data.meta.updatedAt)) + '<br>' +
           (state.storageOk ? 'Veriler yalnızca bu tarayıcıda saklanıyor.' : 'Tarayıcı depolaması kullanılamıyor; değişiklikler kalıcı olmayabilir.') +
         '</div>' +
+      '</div>' +
+      '<div class="section">' +
+        '<div class="section-title">Hakkında</div>' +
+        '<div class="meta-line">Dilekçeler Teatisi – Takip Paneli · sürüm 1.0.0<br>Yazar: <a href="https://github.com/hasmetdurak" target="_blank" rel="noopener noreferrer">hasmetdurak</a></div>' +
       '</div>' +
     '</div>';
     return modalShell({

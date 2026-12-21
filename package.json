@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "description": "Dilekçeler Teatisi – Takip Paneli (bağımlılıksız, çevrimdışı çalışan statik uygulama)",
+  "author": "hasmetdurak (https://github.com/hasmetdurak)",
   "scripts": {
     "start": "node server.js",
     "test": "node tests/run.js"
