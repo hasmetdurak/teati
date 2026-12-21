@@ -18,13 +18,18 @@ Mahkeme kalemleri ve hukuk büroları için dilekçe teatisi, cevap süreleri ve
 - **Ayarlar:** Mahkeme kalemi / hukuk bürosu modu, kurum ve kullanıcı bilgileri, Sistem / Açık / Koyu tema.
 - **Arayüz:** Sabit tablo başlığı, mobil uyumlu menü ve alt gezinme çubuğu, yazdırma desteği.
 
+## Hızlı Kullanım
+
+- **Tek tıkla tarayıcıda aç (kurulum yok):** [hasmetdurak.github.io/teati](https://hasmetdurak.github.io/teati/)
+- **Tek tıkla bilgisayara indir:** [teati.zip (son sürüm)](https://github.com/hasmetdurak/teati/releases/latest/download/teati.zip) — indirdiğiniz ZIP'i bir klasöre çıkarın ve `Baslat.cmd` dosyasına çift tıklayın.
+
 ## Kurulum ve Çalıştırma
 
 Kurulum veya derleme adımı yoktur; harici npm paketi kullanılmaz. SheetJS (`vendor/xlsx.full.min.js`) depoya dahildir.
 
 ### Windows (önerilen)
 
-`Baslat.cmd` dosyasına çift tıklayın. Node.js kuruluysa yerel sunucu başlar ve tarayıcıda açılır; kurulu değilse `index.html` doğrudan açılır.
+İndirdiğiniz ZIP'i bir klasöre çıkarın (içinden çalıştırmayın). Klasördeki `Baslat.cmd` dosyasına çift tıklayın. Node.js kuruluysa yerel sunucu başlar ve tarayıcıda açılır; kurulu değilse `index.html` doğrudan açılır.
 
 ### Terminal
 
@@ -52,6 +57,8 @@ Tüm veriler yalnızca kullanılan tarayıcıda (`localStorage`) saklanır; hiç
 - Tema tercihi: `teati.v1.theme`
 
 Tarayıcı verilerini temizlemek kayıtlı dosyaları da siler. Önemli veriler için düzenli olarak **Dışa aktar / yedek → JSON yedeği** indirmeniz önerilir.
+
+Çevrimiçi sürüm (`hasmetdurak.github.io/teati`) ile bilgisayara indirilen sürüm farklı tarayıcı adreslerinde çalıştığı için verileri ayrı saklar. İki sürüm arasında veri taşımak için JSON yedeğini kullanın.
 
 ## Kullanım
 
