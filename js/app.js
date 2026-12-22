@@ -93,12 +93,16 @@
     settingsDraft: null
   };
 
+  var NOTIFY_INTERVAL_MS = 30000;
+  var notifyTimer = null;
+  var sessionNotified = { morning: '', evening: '' };
+
   function clone(value) {
     return JSON.parse(JSON.stringify(value));
   }
 
-  function toast(message, type) {
-    UI.toast(message, type);
+  function toast(message, type, duration) {
+    UI.toast(message, type, duration);
   }
 
   function persist() {
@@ -231,8 +235,24 @@
     '</nav>';
   }
 
+  function backupBannerHtml(today) {
+    var cases = state.data && state.data.cases ? state.data.cases : [];
+    if (!cases.length) return '';
+    if (!Store.backupDue(today, true) || Store.backupReminderDismissed(today)) return '';
+    var last = Store.lastBackupDate();
+    var text = last
+      ? 'Son JSON yedeği ' + Core.formatDate(last) + ' tarihinde alındı. ' + Store.BACKUP_REMINDER_DAYS + ' günden uzun süre geçti; verilerinizi kaybetmemek için yeni bir yedek alın.'
+      : 'Henüz JSON yedeği almadınız. Verilerinizi kaybetmemek için düzenli yedek almanız önerilir.';
+    return '<div class="banner backup-banner" role="status">' + ICONS.download +
+      '<span>' + esc(text) + '</span>' +
+      '<button type="button" class="btn primary sm banner-action" data-act="backup-download">JSON Yedeği İndir</button>' +
+      '<button type="button" class="banner-close" data-act="backup-dismiss" aria-label="Yedek hatırlatıcısını kapat">' + ICONS.close + '</button>' +
+    '</div>';
+  }
+
   function renderContent(counts, today) {
     var html = '';
+    html += backupBannerHtml(today);
     if (!state.storageOk) {
       html += '<div class="banner warn" role="status">' + ICONS.alert +
         '<span>Tarayıcı depolaması kullanılamıyor. Değişiklikler kalıcı olarak kaydedilemeyebilir.</span></div>';
@@ -412,26 +432,31 @@
     return 'asil';
   }
 
-  function stepHint(step, today) {
+  function arefeHintSuffix(iso) {
+    return Core.isHalfHoliday(iso) ? ' · Arefe günü (13:00\'ten sonra tatil)' : '';
+  }
+
+  function stepHint(step, today, options) {
     var d = step && step.d ? step.d : 'yok';
     if (d === 'yok') return { text: 'Bu adım uygulanmıyor.', cls: '' };
     if (d === 'tamam') {
-      var dueDone = Core.dueDate(step);
+      var dueDone = Core.dueDate(step, options);
       if (!Core.isValidISO(step.t)) return { text: 'Tamamlandı için tebliğ tarihi girin.', cls: '' };
-      return { text: 'Tamamlandı · Süre sonu ' + Core.formatDate(dueDone), cls: 'ok' };
+      return { text: 'Tamamlandı · Süre sonu ' + Core.formatDate(dueDone) + arefeHintSuffix(dueDone), cls: 'ok' };
     }
     if (!Core.isValidISO(step.t)) return { text: 'Tebliğ tarihi girilmedi.', cls: '' };
-    var due = Core.dueDate(step);
-    if (Core.isStepLate(step, today)) return { text: 'Süre doldu · Son gün ' + Core.formatDate(due), cls: 'late' };
-    if (due === today) return { text: 'Son gün bugün (' + Core.formatDate(due) + ')', cls: 'today' };
-    return { text: 'Süre sonu ' + Core.formatDate(due), cls: 'ok' };
+    var due = Core.dueDate(step, options);
+    if (Core.isStepLate(step, today, options)) return { text: 'Süre doldu · Son gün ' + Core.formatDate(due) + arefeHintSuffix(due), cls: 'late' };
+    if (due === today) return { text: 'Son gün bugün (' + Core.formatDate(due) + ')' + arefeHintSuffix(due), cls: 'today' };
+    return { text: 'Süre sonu ' + Core.formatDate(due) + arefeHintSuffix(due), cls: 'ok' };
   }
 
   function stepEditorHtml(row, i, j, stopped, today) {
     var st = row.adimlar[j] || { t: '', d: 'bekliyor' };
-    var blocked = stopped;
+    var simple = state.edit && state.edit.usul === 'basit' && j > 0;
+    var blocked = stopped || simple;
     var isYok = st.d === 'yok';
-    var hint = stepHint(st, today);
+    var hint = stepHint(st, today, Core.legalOptions(state.edit));
     var opts = ['bekliyor', 'tamam', 'yok'].map(function (v) {
       var labels = { bekliyor: 'Bekliyor', tamam: 'Tamamlandı', yok: 'Yok' };
       return '<option value="' + v + '"' + (st.d === v ? ' selected' : '') + '>' + labels[v] + '</option>';
@@ -493,6 +518,12 @@
         state.editErrors.map(function (m) { return '<li>' + esc(m) + '</li>'; }).join('') + '</ul></div>';
     }
     var hasKarsi = e.rows.some(function (r) { return r.tur === 'Karşı dava'; });
+    var davaOpts = Object.keys(Core.DAVA_TURLERI).map(function (k) {
+      return '<option value="' + esc(k) + '"' + (e.davaTuru === k ? ' selected' : '') + '>' + esc(Core.DAVA_TURLERI[k].label) + '</option>';
+    }).join('');
+    var usulOpts = ['yazili', 'basit'].map(function (u) {
+      return '<option value="' + u + '"' + (e.usul === u ? ' selected' : '') + '>' + esc(Core.USUL_LABELS[u] || u) + '</option>';
+    }).join('');
     var body = '<div class="modal-body">' +
       '<form id="editForm" novalidate>' + errsHtml +
         '<div class="form-grid">' +
@@ -506,12 +537,19 @@
             '<input type="text" id="f-davaci" data-field="davaci" value="' + esc(e.davaci || '') + '" placeholder="Ad Soyad / unvan" autocomplete="off"></div>' +
           '<div class="field f-3"><label for="f-davali">' + esc(roles.davali) + '</label>' +
             '<input type="text" id="f-davali" data-field="davali" value="' + esc(e.davali || '') + '" placeholder="Ad Soyad / unvan" autocomplete="off"></div>' +
-          '<div class="field f-4"><label for="f-konu">Konu</label>' +
+          '<div class="field f-2"><label for="f-konu">Konu</label>' +
             '<input type="text" id="f-konu" data-field="konu" value="' + esc(e.konu || '') + '" placeholder="Dava konusu (isteğe bağlı)" autocomplete="off"></div>' +
-          '<div class="field f-2 check-field"><label class="check-label">' +
+          '<div class="field f-2"><label for="f-davaTuru">Dava türü</label>' +
+            '<select id="f-davaTuru" data-field="davaTuru">' + davaOpts + '</select></div>' +
+          '<div class="field f-2"><label for="f-usul">Yargılama usulü</label>' +
+            '<select id="f-usul" data-field="usul">' + usulOpts + '</select></div>' +
+          '<div class="field f-3 check-field"><label class="check-label">' +
+            '<input type="checkbox" id="f-adliTatil" data-field="adliTatil"' + (e.adliTatil !== false ? ' checked' : '') + '><span>Adli tatil uygulanır</span></label></div>' +
+          '<div class="field f-3 check-field"><label class="check-label">' +
             '<input type="checkbox" id="f-yapildi" data-field="yapildi"' + (e.yapildi ? ' checked' : '') + '><span>Ön inceleme yapıldı</span></label></div>' +
         '</div>' +
         '<div class="section-title">Dava satırları</div>' +
+        (e.usul === 'basit' ? '<div class="help simple-note">Basit yargılamada 2. ve 3. adımlar uygulanmaz; bu adımlar kilitlidir.</div>' : '') +
         e.rows.map(function (r, i) { return rowEditorHtml(r, i, e.rows, today); }).join('') +
         '<div class="row-add">' +
           '<button type="button" class="btn ghost sm" data-act="add-karsi"' + (hasKarsi ? ' disabled' : '') + '>+ Karşı dava ekle</button>' +
@@ -561,6 +599,9 @@
       konu: '',
       onInc: '',
       yapildi: false,
+      davaTuru: 'diger',
+      usul: 'yazili',
+      adliTatil: true,
       rows: [Core.blankRow('Asıl dava')]
     };
     render();
@@ -601,6 +642,9 @@
     var davaci = field('davaci');
     var davali = field('davali');
     var konu = field('konu');
+    var davaTuru = field('davaTuru');
+    var usul = field('usul');
+    var adliTatil = field('adliTatil');
     var yapildi = field('yapildi');
     if (yil) e.yil = yil.value;
     if (esas) e.esas = esas.value;
@@ -608,6 +652,13 @@
     if (davaci) e.davaci = davaci.value;
     if (davali) e.davali = davali.value;
     if (konu) e.konu = konu.value;
+    if (davaTuru) {
+      e.davaTuru = davaTuru.value;
+      var info = Core.davaTuruInfo(e.davaTuru);
+      if (info && info.key) e.davaTuru = info.key;
+    }
+    if (usul) e.usul = usul.value === 'basit' ? 'basit' : 'yazili';
+    if (adliTatil) e.adliTatil = !!adliTatil.checked;
     if (yapildi) e.yapildi = !!yapildi.checked;
     e.rows.forEach(function (row, i) {
       if (row.tur === 'Birleşen dava') {
@@ -636,16 +687,19 @@
   function applyStepsToRowDom(rowIdx) {
     var e = state.edit;
     if (!e || !e.rows[rowIdx]) return;
+    Core.applyUsulRules(e);
     var form = document.getElementById('editForm');
     if (!form) return;
     var row = e.rows[rowIdx];
     var normalized = Core.normalizeSteps(row.adimlar);
     row.adimlar = normalized;
     var today = Core.todayISO();
+    var legal = Core.legalOptions(e);
+    var simple = e.usul === 'basit';
     var stopped = false;
     for (var j = 0; j < 3; j += 1) {
       var st = row.adimlar[j];
-      var blocked = stopped;
+      var blocked = stopped || (simple && j > 0);
       var sel = form.querySelector('[data-step-status="' + j + '"][data-row="' + rowIdx + '"]');
       var dt = form.querySelector('[data-step-date="' + j + '"][data-row="' + rowIdx + '"]');
       var hint = form.querySelector('[data-due="' + rowIdx + '-' + j + '"]');
@@ -658,7 +712,7 @@
         dt.disabled = blocked || st.d === 'yok';
       }
       if (hint) {
-        var h = stepHint(st, today);
+        var h = stepHint(st, today, legal);
         hint.className = 'step-due' + (h.cls ? ' ' + h.cls : '');
         hint.textContent = h.text;
       }
@@ -671,7 +725,7 @@
     if (!e || !e.rows[rowIdx] || !e.rows[rowIdx].adimlar[j]) return;
     var hint = document.querySelector('[data-due="' + rowIdx + '-' + j + '"]');
     if (!hint) return;
-    var h = stepHint(e.rows[rowIdx].adimlar[j], Core.todayISO());
+    var h = stepHint(e.rows[rowIdx].adimlar[j], Core.todayISO(), Core.legalOptions(e));
     hint.className = 'step-due' + (h.cls ? ' ' + h.cls : '');
     hint.textContent = h.text;
   }
@@ -694,12 +748,14 @@
         return;
       }
       e.rows.push({ tur: 'Karşı dava', ad: '', davaci: '', davali: '', adimlar: Core.blankSteps() });
+      Core.applyUsulRules(e);
       state.editErrors = [];
       rerenderEditKeepScroll();
       var idx = e.rows.length - 1;
       focusEl('[data-step-status="0"][data-row="' + idx + '"]');
     } else if (kind === 'birlesen') {
       e.rows.push({ tur: 'Birleşen dava', ad: '', davaci: '', davali: '', adimlar: Core.blankSteps() });
+      Core.applyUsulRules(e);
       state.editErrors = [];
       rerenderEditKeepScroll();
       var idx2 = e.rows.length - 1;
@@ -718,6 +774,7 @@
   function saveCase() {
     var e = pullEditForm();
     if (!e) return;
+    Core.applyUsulRules(e);
     var errors = Core.validateCase(e);
     if (!errors.length) {
       var existing = findCase(e.id);
@@ -1096,7 +1153,188 @@
   function exportBackupJson() {
     var text = Store.backupJSON(state.data);
     downloadBlob(text, Store.backupFilename(Core.todayISO()), 'application/json');
+    Store.markBackupDone(Core.todayISO());
+    if (state.data && document.getElementById('app')) render();
     toast('JSON yedeği indirildi.', 'ok');
+  }
+
+  /* ---------- bildirimler ---------- */
+  function notificationSupported() {
+    return typeof global.Notification === 'function';
+  }
+
+  function notificationPermission() {
+    if (!notificationSupported()) return 'unsupported';
+    try { return global.Notification.permission || 'default'; } catch (e) { return 'unsupported'; }
+  }
+
+  function notificationStatusText() {
+    var p = notificationPermission();
+    if (p === 'granted') return 'Masaüstü bildirim izni verildi.';
+    if (p === 'denied') return 'Masaüstü bildirimleri tarayıcı tarafından engellendi.';
+    if (p === 'unsupported') return 'Bu tarayıcı masaüstü bildirimlerini desteklemiyor.';
+    return 'Masaüstü bildirim izni henüz verilmedi.';
+  }
+
+  function showDesktopNotification(title, body, options) {
+    if (!notificationSupported() || notificationPermission() !== 'granted') return false;
+    try {
+      var opts = { body: body };
+      if (options) {
+        if (options.tag) opts.tag = options.tag;
+        if (options.requireInteraction) opts.requireInteraction = true;
+      }
+      var n = new global.Notification(title, opts);
+      n.onclick = function () {
+        try { global.focus(); } catch (e) { /* yoksay */ }
+        try { n.close(); } catch (e2) { /* yoksay */ }
+      };
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function ensureNotificationPermission(onGranted) {
+    if (!notificationSupported()) {
+      toast('Bu tarayıcı masaüstü bildirimlerini desteklemiyor.', 'warn');
+      return;
+    }
+    var settled = false;
+    function finish(result) {
+      if (settled) return;
+      settled = true;
+      if (state.modal === 'settings') renderModal();
+      if (result === 'granted') {
+        toast('Masaüstü bildirim izni verildi.', 'ok');
+        if (typeof onGranted === 'function') onGranted();
+      } else if (result === 'denied') {
+        toast('Masaüstü bildirim izni verilmedi. Tarayıcı site ayarlarından izin verebilirsiniz.', 'warn');
+      }
+    }
+    try {
+      var req = global.Notification.requestPermission(finish);
+      if (req && typeof req.then === 'function') {
+        req.then(finish).catch(function () { finish('denied'); });
+      }
+    } catch (e) {
+      toast('Masaüstü bildirim izni istenemedi.', 'err');
+    }
+  }
+
+  function requestNotificationPermission() {
+    pullSettingsForm();
+    var p = notificationPermission();
+    if (p === 'unsupported') {
+      toast('Bu tarayıcı masaüstü bildirimlerini desteklemiyor.', 'warn');
+      return;
+    }
+    if (p === 'denied') {
+      toast('Masaüstü bildirimleri tarayıcı tarafından engellendi. Site ayarlarından izin verebilirsiniz.', 'warn');
+      return;
+    }
+    if (p === 'granted') {
+      toast('Masaüstü bildirim izni zaten verilmiş.', 'ok');
+      return;
+    }
+    ensureNotificationPermission(null);
+  }
+
+  function sendTestNotification() {
+    var sent = showDesktopNotification('Dilekçeler Teatisi – Test', 'Masaüstü bildirimleri çalışıyor.', { tag: 'teati-test' });
+    if (sent) toast('Test bildirimi gönderildi.', 'ok');
+    else toast('Test bildirimi gönderilemedi. Önce masaüstü bildirim izni verin.', 'warn');
+  }
+
+  function testNotificationPermission() {
+    pullSettingsForm();
+    var p = notificationPermission();
+    if (p === 'unsupported') {
+      toast('Bu tarayıcı masaüstü bildirimlerini desteklemiyor.', 'warn');
+      return;
+    }
+    if (p === 'denied') {
+      toast('Masaüstü bildirimleri tarayıcı tarafından engellendi.', 'warn');
+      return;
+    }
+    if (p === 'granted') {
+      sendTestNotification();
+      return;
+    }
+    ensureNotificationPermission(sendTestNotification);
+  }
+
+  function caseRef(c) {
+    return c.yil + '/' + c.esas;
+  }
+
+  function caseRefList(list) {
+    return (list || []).map(caseRef).join(', ');
+  }
+
+  function alreadyNotified(kind, today) {
+    return sessionNotified[kind] === today || Store.notificationShown(kind, today);
+  }
+
+  function markNotified(kind, today) {
+    sessionNotified[kind] = today;
+    Store.markNotificationShown(kind, today);
+  }
+
+  function checkMorningNotification() {
+    if (!state.data) return;
+    var today = Core.todayISO();
+    var list = Core.todayOnIncCases(state.data.cases, today);
+    if (!list.length || alreadyNotified('morning', today)) return;
+    var msg = 'Bugünün Ön İncelemeleri: ' + caseRefList(list) + ' dosyalarının bugün ön incelemesi yapılacak.';
+    toast(msg, 'ok', 9000);
+    showDesktopNotification('Dilekçeler Teatisi', msg, { tag: 'teati-sabah' });
+    markNotified('morning', today);
+  }
+
+  function clearCriticalCard() {
+    var host = document.getElementById('criticalHost');
+    if (host) host.innerHTML = '';
+  }
+
+  function renderCriticalCard(list) {
+    var host = document.getElementById('criticalHost');
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'criticalHost';
+      host.className = 'critical-host';
+      host.setAttribute('aria-live', 'assertive');
+      document.body.appendChild(host);
+    }
+    var msg = 'Şu dosyaların ön inceleme tarihi geçti ve henüz "Yapıldı" işaretlenmedi: ' + caseRefList(list) + '.';
+    host.innerHTML = '<section class="critical-card" role="alert" aria-live="assertive">' +
+      '<div class="critical-head">' +
+        '<div class="critical-title">⚠️ DİKKAT: Ön İncelemesi Geçen Dosyalar Var!</div>' +
+        '<button type="button" class="critical-close" data-act="critical-close" aria-label="Kritik uyarıyı kapat">' + ICONS.close + '</button>' +
+      '</div>' +
+      '<p class="critical-msg">' + esc(msg) + '</p>' +
+      '<div class="critical-actions">' +
+        '<button type="button" class="btn primary sm" data-act="critical-show">Tarihi Geçenleri Göster</button>' +
+      '</div>' +
+    '</section>';
+  }
+
+  function checkCriticalNotification() {
+    if (!state.data) return;
+    var today = Core.todayISO();
+    if (new Date().getHours() < 17) return;
+    if (alreadyNotified('evening', today)) return;
+    var list = Core.criticalCases(state.data.cases, today);
+    if (!list.length) return;
+    var msg = 'Şu dosyaların ön inceleme tarihi geçti ve henüz "Yapıldı" işaretlenmedi: ' + caseRefList(list) + '.';
+    renderCriticalCard(list);
+    showDesktopNotification('⚠️ DİKKAT: Ön İncelemesi Geçen Dosyalar Var!', msg, { tag: 'teati-kritik', requireInteraction: true });
+    markNotified('evening', today);
+  }
+
+  function startNotificationTimer() {
+    if (notifyTimer) global.clearInterval(notifyTimer);
+    notifyTimer = global.setInterval(checkCriticalNotification, NOTIFY_INTERVAL_MS);
   }
 
   function formatTimestamp(iso) {
@@ -1334,6 +1572,15 @@
         '<div class="help">Tema seçimi bu cihazda saklanır; diğer ayarlardan bağımsızdır.</div>' +
       '</div>' +
       '<div class="section">' +
+        '<div class="section-title">Masaüstü bildirimleri</div>' +
+        '<div class="meta-line">' + esc(notificationStatusText()) + '</div>' +
+        '<div class="row-add notify-actions">' +
+          '<button type="button" class="btn ghost sm" data-act="notify-permission">Masaüstü Bildirim İzni Ver</button>' +
+          '<button type="button" class="btn ghost sm" data-act="notify-test">Bildirimleri Test Et</button>' +
+        '</div>' +
+        '<div class="help">Sabah ön incelemesi olan dosyalar ve 17:00 sonrası kritik dosyalar için tarayıcı bildirimi gösterilir.</div>' +
+      '</div>' +
+      '<div class="section">' +
         '<div class="section-title">Veriler</div>' +
         '<div class="meta-line">' +
           counts.all + ' dosya · ' + counts.uyari + ' uyarı · ' + counts.yapildi + ' yapıldı<br>' +
@@ -1343,7 +1590,7 @@
       '</div>' +
       '<div class="section">' +
         '<div class="section-title">Hakkında</div>' +
-        '<div class="meta-line">Dilekçeler Teatisi – Takip Paneli · sürüm 1.0.0<br>Yazar: <a href="https://github.com/hasmetdurak" target="_blank" rel="noopener noreferrer">hasmetdurak</a></div>' +
+        '<div class="meta-line">Dilekçeler Teatisi – Takip Paneli · sürüm 1.2.0<br>Yazar: <a href="https://github.com/hasmetdurak" target="_blank" rel="noopener noreferrer">hasmetdurak</a></div>' +
       '</div>' +
     '</div>';
     return modalShell({
@@ -1467,6 +1714,25 @@
       case 'export-json':
         exportBackupJson();
         break;
+      case 'backup-download':
+        exportBackupJson();
+        break;
+      case 'backup-dismiss':
+        Store.dismissBackupReminder(Core.todayISO());
+        render();
+        break;
+      case 'notify-permission':
+        requestNotificationPermission();
+        break;
+      case 'notify-test':
+        testNotificationPermission();
+        break;
+      case 'critical-close':
+        clearCriticalCard();
+        break;
+      case 'critical-show':
+        setView('gecmis');
+        break;
       case 'pick-restore':
         (function () {
           var rf = document.getElementById('restoreFile');
@@ -1545,7 +1811,25 @@
       return;
     }
     if (state.modal !== 'edit' || !state.edit) return;
-    if (t.getAttribute('data-field') === 'yapildi') {
+    var fieldName = t.getAttribute('data-field');
+    if (fieldName === 'davaTuru' || fieldName === 'usul' || fieldName === 'adliTatil') {
+      pullEditForm();
+      if (fieldName === 'davaTuru') {
+        var info = Core.davaTuruInfo(t.value);
+        state.edit.davaTuru = info.key;
+        state.edit.usul = info.usul;
+        state.edit.adliTatil = info.adliTatil;
+      } else if (fieldName === 'usul') {
+        state.edit.usul = t.value === 'basit' ? 'basit' : 'yazili';
+      } else {
+        state.edit.adliTatil = !!t.checked;
+      }
+      Core.applyUsulRules(state.edit);
+      state.editErrors = [];
+      rerenderEditKeepScroll('[data-field="' + fieldName + '"]');
+      return;
+    }
+    if (fieldName === 'yapildi') {
       state.edit.yapildi = !!t.checked;
       return;
     }
@@ -1667,6 +1951,9 @@
     bindEvents();
     render();
     if (!state.storageOk) toast('Tarayıcı depolaması kullanılamıyor; değişiklikler kalıcı kaydedilemeyebilir.', 'warn');
+    checkMorningNotification();
+    checkCriticalNotification();
+    startNotificationTimer();
   }
 
   if (typeof document !== 'undefined') {

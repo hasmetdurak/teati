@@ -18,7 +18,12 @@
     return tur || 'Asıl';
   }
 
-  function stepCellHtml(step, label, today) {
+  function arefeNoteHtml(iso) {
+    if (!Core.isHalfHoliday(iso)) return '';
+    return '<small class="arefe-note">Arefe günü (13:00\'ten sonra tatil)</small>';
+  }
+
+  function stepCellHtml(step, label, today, options) {
     var st = step || { t: '', d: 'yok' };
     var title = esc(label);
     if (st.d === 'yok') {
@@ -28,24 +33,26 @@
       if (!st.t) {
         return '<td class="step-cell step-done" title="' + title + '"><span class="muted-italic">Tamamlandı</span></td>';
       }
-      var due = Core.dueDate(st);
+      var due = Core.dueDate(st, options);
       return '<td class="step-cell step-done" title="' + title + '">' +
         '<b>' + Core.formatDate(st.t) + ' <span class="check" aria-hidden="true">✓</span></b>' +
         (due ? '<small>Süre sonu ' + Core.formatDate(due) + '</small>' : '') +
+        arefeNoteHtml(due) +
         '</td>';
     }
     // bekliyor
     if (!st.t) {
       return '<td class="step-cell step-waiting" title="' + title + '"><span class="muted-italic">Bekleniyor</span></td>';
     }
-    var dueWait = Core.dueDate(st);
-    var late = Core.isStepLate(st, today);
+    var dueWait = Core.dueDate(st, options);
+    var late = Core.isStepLate(st, today, options);
     var suffix = '';
     if (late) suffix = ' – doldu';
     else if (dueWait === today) suffix = ' – son gün';
     return '<td class="step-cell step-waiting' + (late ? ' late' : '') + '" title="' + title + '">' +
       '<b>' + Core.formatDate(st.t) + '</b>' +
       (dueWait ? '<small>Süre sonu ' + Core.formatDate(dueWait) + suffix + '</small>' : '') +
+      arefeNoteHtml(dueWait) +
       '</td>';
   }
 
@@ -83,6 +90,7 @@
       '</tr></thead>';
     var body = list.map(function (c) {
       var info = Core.statusInfo(c, today);
+      var legal = Core.legalOptions(c);
       var rows = c.rows && c.rows.length ? c.rows : [Core.blankRow('Asıl dava')];
       var karsi = Core.partyRoles(c).hasKarsi;
       var rowsHtml = rows.map(function (r, i) {
@@ -112,7 +120,7 @@
             '</td>';
         }
         var stepsHtml = r.adimlar.map(function (st, j) {
-          return stepCellHtml(st, Core.STEPS[j], today);
+          return stepCellHtml(st, Core.STEPS[j], today, legal);
         }).join('');
         return '<tr class="case-row' + (i === 0 ? ' first' : ' sub') + ' st-' + info.status + '" data-open="' + esc(c.id) + '" tabindex="0" aria-label="' + esc(c.yil + '/' + c.esas + ' dosyasını düzenle') + '">' +
           noCell +
@@ -214,7 +222,7 @@
     return h;
   }
 
-  function toast(message, type) {
+  function toast(message, type, duration) {
     if (typeof document === 'undefined') return;
     var host = document.getElementById('toastHost');
     if (!host) {
@@ -229,10 +237,11 @@
     el.setAttribute('role', type === 'err' ? 'alert' : 'status');
     el.textContent = message;
     host.appendChild(el);
+    var ms = typeof duration === 'number' && duration > 0 ? duration : 3400;
     setTimeout(function () {
       el.classList.add('out');
       setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 260);
-    }, 3400);
+    }, ms);
   }
 
   var api = {

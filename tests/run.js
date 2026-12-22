@@ -58,6 +58,55 @@ function httpGet(url) {
   });
 }
 
+function makeCase(id, esas, opts) {
+  const o = opts || {};
+  const rows = o.rows || [{
+    tur: 'Asıl dava',
+    ad: '',
+    davaci: '',
+    davali: '',
+    adimlar: o.steps || Core.blankSteps()
+  }];
+  return Core.normalizeCase({
+    id: id,
+    yil: 2026,
+    esas: esas,
+    davaci: 'Davacı A',
+    davali: 'Davalı B',
+    konu: o.konu || '',
+    onInc: o.onInc || '',
+    yapildi: !!o.yapildi,
+    davaTuru: o.davaTuru,
+    usul: o.usul,
+    adliTatil: o.adliTatil,
+    rows: rows
+  });
+}
+
+function uyapSample() {
+  const H = ['Dosya No', 'Açılış Tarihi', 'Dava Türü', 'Sıfatı', 'Taraf', 'Kayıt/Tebliğ Bilgisi', 'Dava Dilekçesi', 'Cevap Dilekçesi', 'Cevaba Cevap', '2. Cevap', 'Delil Dilekçesi', 'Beyan Dilekçesi', 'Karşı Dava Dilekçesi'];
+  return [H,
+    ['2026/101', '01.02.2026', 'Boşanma (Çekişmeli)', 'DAVACI', 'Ayşe Yılmaz', '', '', '', '', '', '', '', ''],
+    ['', '', '', 'DAVALI', 'Mehmet Yılmaz', '', '', '', '', '', '', '', ''],
+    ['', '', '', 'DAVALI', 'Mehmet Yılmaz', 'Tebliğ', '10.02.2026', '', '', '', '', '', ''],
+    ['', '', '', 'DAVACI', 'Ayşe Yılmaz', 'Tebliğ', '', '25.02.2026', '', '', '', '', ''],
+    ['', '', '', 'DAVALI', 'Mehmet Yılmaz', 'Kayıt', '', '20.02.2026', '', '', '', '', ''],
+    ['', '', '', 'DAVACI', 'Ayşe Yılmaz', 'Tebliğ', '', '', '', '', '', '', '05.03.2026'],
+    ['', '', '', 'DAVALI', 'Mehmet Yılmaz', 'Kayıt', '', '', '12.03.2026', '', '', '', ''],
+    H,
+    ['2026/102', '', 'Asliye Hukuk', 'DAVACI', 'Ali Veli', '', '', '', '', '', '', '', ''],
+    ['', '', '', 'DAVALI', 'Veli Ali', '', '', '', '', '', '', '', ''],
+    ['', '', '', 'DAVACI', 'Ali Veli', 'Tebliğ', '01.03.2026', '', '', '', '', '', ''],
+    ['', '', '', 'DAVALI', 'Veli Ali', 'Tebliğ', '', '', '', '', '', '', '03.03.2026'],
+    ['2026/103', '', 'Çekişmesiz Yargı', 'TALEP EDEN', 'Ayşe Kaya', '', '', '', '', '', '', '', ''],
+    ['2026/104', '', 'Anlaşmalı Boşanma', 'DAVACI', 'Ayla', '', '', '', '', '', '', '', ''],
+    ['', '', '', 'DAVALI', 'Bora', '', '', '', '', '', '', '', ''],
+    ['', '', '', 'DAVALI', 'Bora', 'Tebliğ', '01.03.2026', '', '', '', '', '', ''],
+    ['bozuk no', '', 'Asliye Hukuk', 'DAVACI', 'X', '', '', '', '', '', '', '', ''],
+    ['', '', '', 'DAVALI', 'Y', '', '', '', '', '', '', '', '']
+  ];
+}
+
 test('mock veri: 100 dosya ve beklenen durum dağılımı', () => {
   const cases = Mock.generate(TODAY);
   assert.strictEqual(cases.length, 100);
@@ -187,6 +236,250 @@ test('UI yardımcıları: tablo, takvim, açıklama', () => {
   assert.ok(cal.includes('cal-grid'));
   assert.ok(UI.renderLegend().includes('lg-dot'));
   assert.strictEqual(UI.esc('<a href="x">&</a>'), '&lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;');
+});
+
+test('HMK süre motoru: adli tatil, arefe ve basit usul', () => {
+  assert.strictEqual(Core.isAdliTatil('2026-07-19'), false);
+  assert.strictEqual(Core.isAdliTatil('2026-07-20'), true);
+  assert.strictEqual(Core.isAdliTatil('2026-08-31'), true);
+  assert.strictEqual(Core.isAdliTatil('2026-09-01'), false);
+  assert.strictEqual(Core.addLegalDays('2026-07-10', 14, { adliTatil: true }), '2026-09-07');
+  assert.strictEqual(Core.addLegalDays('2026-07-10', 14, { adliTatil: false }), '2026-07-24');
+  assert.strictEqual(Core.addLegalDays('2026-08-20', 14, { adliTatil: true }), '2026-09-03');
+
+  assert.strictEqual(Core.isHalfHoliday('2026-03-19'), true);
+  assert.strictEqual(Core.isHalfHoliday('2026-05-26'), true);
+  assert.strictEqual(Core.isHalfHoliday('2026-03-18'), false);
+  assert.strictEqual(Core.isHoliday('2026-03-19'), false);
+  assert.strictEqual(Core.isHalfHoliday('2026-03-20'), false);
+  assert.strictEqual(Core.isHoliday('2026-03-20'), true);
+
+  const step = { t: '2026-07-10', d: 'bekliyor' };
+  assert.strictEqual(Core.dueDate(step, { adliTatil: true }), '2026-09-07');
+  assert.strictEqual(Core.dueDate(step, { adliTatil: false }), '2026-07-24');
+  assert.strictEqual(Core.isStepLate(step, '2026-08-01', { adliTatil: true }), false);
+  assert.strictEqual(Core.isStepLate(step, '2026-09-08', { adliTatil: true }), true);
+  assert.strictEqual(Core.isStepLate(step, '2026-08-01', { adliTatil: false }), true);
+
+  const legacy = makeCase('legacy', 10, {
+    konu: 'Boşanma',
+    steps: [{ t: '2026-06-01', d: 'tamam' }, { t: '2026-06-02', d: 'bekliyor' }, { t: '', d: 'yok' }]
+  });
+  assert.strictEqual(legacy.davaTuru, 'diger');
+  assert.strictEqual(legacy.usul, 'yazili');
+  assert.strictEqual(legacy.adliTatil, true);
+  assert.strictEqual(legacy.rows[0].adimlar[1].d, 'bekliyor');
+  assert.deepStrictEqual(Core.validateCase(legacy), []);
+
+  const simple = makeCase('simple', 11, {
+    davaTuru: 'is_davasi',
+    steps: [{ t: '2026-06-01', d: 'tamam' }, { t: '2026-06-02', d: 'bekliyor' }, { t: '2026-06-03', d: 'bekliyor' }]
+  });
+  assert.strictEqual(simple.usul, 'basit');
+  assert.strictEqual(simple.adliTatil, false);
+  assert.deepStrictEqual(simple.rows[0].adimlar[1], { t: '', d: 'yok' });
+  assert.deepStrictEqual(simple.rows[0].adimlar[2], { t: '', d: 'yok' });
+  assert.deepStrictEqual(Core.validateCase(simple), []);
+
+  const invalidSimple = JSON.parse(JSON.stringify(simple));
+  invalidSimple.rows[0].adimlar[1] = { t: '2026-06-05', d: 'bekliyor' };
+  assert.ok(Core.validateCase(invalidSimple).some((m) => m.includes('basit yargılamada')));
+
+  const arefeCase = makeCase('arefe', 55, {
+    steps: [{ t: '2026-03-05', d: 'bekliyor' }, { t: '', d: 'yok' }, { t: '', d: 'yok' }]
+  });
+  assert.strictEqual(Core.dueDate(arefeCase.rows[0].adimlar[0], Core.legalOptions(arefeCase)), '2026-03-19');
+  const arefeHtml = UI.renderTable([arefeCase], '2026-03-06');
+  assert.ok(arefeHtml.includes('arefe-note'));
+  assert.ok(arefeHtml.includes('Arefe günü'));
+
+  const adliCase = makeCase('adli', 56, {
+    steps: [{ t: '2026-07-10', d: 'bekliyor' }, { t: '', d: 'yok' }, { t: '', d: 'yok' }]
+  });
+  const adliHtml = UI.renderTable([adliCase], '2026-07-15');
+  assert.ok(adliHtml.includes('07.09.2026'));
+
+  const noAdliCase = makeCase('noadli', 57, {
+    adliTatil: false,
+    steps: [{ t: '2026-07-10', d: 'bekliyor' }, { t: '', d: 'yok' }, { t: '', d: 'yok' }]
+  });
+  const noAdliHtml = UI.renderTable([noAdliCase], '2026-07-15');
+  assert.ok(noAdliHtml.includes('24.07.2026'));
+  assert.ok(!noAdliHtml.includes('07.09.2026'));
+});
+
+test('dava türü sözlüğü, bildirim listeleri ve UI arefe rozeti', () => {
+  const matches = {
+    'Anlaşmalı Boşanma': 'bosanma_anlasmali',
+    'Çekişmeli Boşanma': 'bosanma_cekismeli',
+    'Boşanma': 'bosanma_cekismeli',
+    'İş Davası': 'is_davasi',
+    'İşçilik alacağı': 'is_davasi',
+    'Tüketici': 'tuketici',
+    'Nafaka': 'nafaka_velayet',
+    'Mal Rejimi': 'mal_rejimi_esya',
+    'Asliye Ticaret': 'asliye_ticaret_genel',
+    'Sulh Hukuk': 'sulh_hukuk',
+    'İcra Hukuk': 'icra_hukuk',
+    'Nüfus Kayıt': 'nufus_kayit',
+    'Çekişmesiz Yargı': 'cekismesiz_yargi',
+    'Asliye Hukuk': 'asliye_hukuk_genel',
+    '': 'diger',
+    'Bilinmeyen tür': 'diger'
+  };
+  Object.keys(matches).forEach((text) => {
+    assert.strictEqual(Core.matchDavaTuru(text), matches[text], text);
+  });
+  assert.strictEqual(Core.normalizeDavaTuru('is_davasi'), 'is_davasi');
+  assert.strictEqual(Core.davaTuruInfo('bosanma_anlasmali').usul, 'basit');
+  assert.strictEqual(Core.davaTuruInfo('bosanma_anlasmali').adliTatil, false);
+  assert.strictEqual(Core.davaTuruInfo('bosanma_anlasmali').label, 'Anlaşmalı boşanma');
+  assert.strictEqual(Core.davaTuruInfo('bilinmeyen').key, 'diger');
+
+  const today = '2026-06-15';
+  const cToday = makeCase('c-today', 1, { onInc: today });
+  const cTodayDone = makeCase('c-today-done', 2, { onInc: today, yapildi: true });
+  const cPast = makeCase('c-past', 3, {
+    onInc: '2026-06-10',
+    steps: [{ t: '', d: 'yok' }, { t: '', d: 'yok' }, { t: '', d: 'yok' }]
+  });
+  const cFuture = makeCase('c-future', 4, { onInc: '2026-06-20' });
+  const all = [cFuture, cPast, cTodayDone, cToday];
+  assert.deepStrictEqual(Core.todayOnIncCases(all, today).map((c) => c.yil + '/' + c.esas), ['2026/1']);
+  assert.deepStrictEqual(Core.criticalCases(all, today).map((c) => c.yil + '/' + c.esas), ['2026/1', '2026/3']);
+  assert.strictEqual(Core.caseStatus(cPast, today), 'gecmis');
+  assert.strictEqual(Core.caseStatus(cTodayDone, today), 'yapildi');
+});
+
+test('store: bildirim ve yedek hatırlatıcı durumu', () => {
+  const oldStorage = global.localStorage;
+  const mem = {};
+  global.localStorage = {
+    getItem(key) { return Object.prototype.hasOwnProperty.call(mem, key) ? mem[key] : null; },
+    setItem(key, value) { mem[key] = String(value); },
+    removeItem(key) { delete mem[key]; }
+  };
+  try {
+    assert.strictEqual(Store.notificationShown('morning', '2026-06-15'), false);
+    assert.strictEqual(Store.markNotificationShown('morning', '2026-06-15'), true);
+    assert.strictEqual(Store.notificationShown('morning', '2026-06-15'), true);
+    assert.strictEqual(Store.notificationShown('morning', '2026-06-16'), false);
+    assert.strictEqual(mem[Store.STORAGE_KEYS.morning], '2026-06-15');
+    assert.strictEqual(Store.markNotificationShown('evening', '2026-06-15'), true);
+    assert.strictEqual(Store.notificationShown('evening', '2026-06-15'), true);
+    assert.strictEqual(mem[Store.STORAGE_KEYS.evening], '2026-06-15');
+    assert.strictEqual(Store.notificationShown('bilinmeyen', '2026-06-15'), false);
+
+    assert.strictEqual(Store.lastBackupDate(), '');
+    assert.strictEqual(Store.backupDue('2026-01-01', true), true);
+    assert.strictEqual(Store.backupDue('2026-01-01', false), false);
+    assert.strictEqual(Store.markBackupDone('2026-01-01'), true);
+    assert.strictEqual(Store.lastBackupDate(), '2026-01-01');
+    assert.strictEqual(mem[Store.STORAGE_KEYS.lastBackup], '2026-01-01');
+    assert.strictEqual(Store.backupDue('2026-01-01', true), false);
+    assert.strictEqual(Store.backupDue('2026-01-08', true), false);
+    assert.strictEqual(Store.backupDue('2026-01-09', true), true);
+    assert.strictEqual(Store.backupDue('2026-01-09', false), false);
+
+    assert.strictEqual(Store.backupReminderDismissed('2026-01-09'), false);
+    assert.strictEqual(Store.dismissBackupReminder('2026-01-09'), true);
+    assert.strictEqual(Store.backupReminderDismissed('2026-01-09'), true);
+    assert.strictEqual(Store.backupReminderDismissed('2026-01-10'), false);
+    assert.strictEqual(mem[Store.STORAGE_KEYS.backupDismissed], '2026-01-09');
+  } finally {
+    if (oldStorage === undefined) delete global.localStorage;
+    else global.localStorage = oldStorage;
+  }
+});
+
+test('UYAP raporu: çok satırlı ayrıştırma, dava türü ve aktarım', () => {
+  const parsed = Import.parseTable(uyapSample());
+  assert.strictEqual(parsed.format, 'uyap');
+  assert.deepStrictEqual(parsed.errors, []);
+  assert.strictEqual(parsed.columns.length, 13);
+  const sum = Import.summarizeEntries(parsed.entries);
+  assert.deepStrictEqual(sum, { total: 7, main: 5, karsi: 2, birlesen: 0, valid: 6, invalid: 1 });
+
+  const main101 = parsed.entries.find((e) => e.kind === 'main' && e.ref === '2026/101');
+  assert.ok(main101);
+  assert.strictEqual(main101.source, 'uyap');
+  assert.strictEqual(main101.yil, 2026);
+  assert.strictEqual(main101.esas, 101);
+  assert.strictEqual(main101.davaci, 'Ayşe Yılmaz');
+  assert.strictEqual(main101.davali, 'Mehmet Yılmaz');
+  assert.strictEqual(main101.konu, 'Boşanma (Çekişmeli)');
+  assert.strictEqual(main101.davaTuru, 'bosanma_cekismeli');
+  assert.strictEqual(main101.usul, 'yazili');
+  assert.strictEqual(main101.adliTatil, true);
+  assert.deepStrictEqual(main101.steps, [
+    { t: '2026-02-25', d: 'tamam' },
+    { t: '2026-03-12', d: 'tamam' },
+    { t: '', d: 'yok' }
+  ]);
+  assert.ok(parsed.entries.some((e) => e.kind === 'karsi' && e.parentRef === '2026/101' && e.source === 'uyap'));
+
+  const main102 = parsed.entries.find((e) => e.kind === 'main' && e.ref === '2026/102');
+  assert.strictEqual(main102.davaTuru, 'asliye_hukuk_genel');
+  assert.deepStrictEqual(main102.steps, [
+    { t: '2026-03-01', d: 'bekliyor' },
+    { t: '', d: 'yok' },
+    { t: '', d: 'yok' }
+  ]);
+  const karsi102 = parsed.entries.find((e) => e.kind === 'karsi' && e.parentRef === '2026/102');
+  assert.deepStrictEqual(karsi102.steps, [
+    { t: '2026-03-03', d: 'bekliyor' },
+    { t: '', d: 'yok' },
+    { t: '', d: 'yok' }
+  ]);
+
+  const main103 = parsed.entries.find((e) => e.kind === 'main' && e.ref === '2026/103');
+  assert.strictEqual(main103.davaci, 'Ayşe Kaya');
+  assert.strictEqual(main103.davali, 'Hasımsız');
+  assert.strictEqual(main103.davaTuru, 'cekismesiz_yargi');
+  assert.strictEqual(main103.usul, 'basit');
+  assert.strictEqual(main103.adliTatil, false);
+  assert.deepStrictEqual(main103.steps.map((s) => s.d), ['yok', 'yok', 'yok']);
+
+  const main104 = parsed.entries.find((e) => e.kind === 'main' && e.ref === '2026/104');
+  assert.strictEqual(main104.davaTuru, 'bosanma_anlasmali');
+  assert.strictEqual(main104.usul, 'basit');
+  assert.deepStrictEqual(main104.steps.map((s) => s.d), ['yok', 'yok', 'yok']);
+
+  const invalid = parsed.entries.find((e) => !e.valid);
+  assert.ok(invalid && invalid.errors.some((m) => m.includes('Dosya No okunamadı')));
+
+  const res = Import.entriesToImport(parsed.entries, [], { updateExisting: true });
+  assert.strictEqual(res.cases.length, 4);
+  assert.strictEqual(res.stats.mainAdded, 4);
+  assert.strictEqual(res.stats.karsiAdded, 2);
+  assert.strictEqual(res.stats.invalid, 1);
+  res.cases.forEach((c) => assert.deepStrictEqual(Core.validateCase(c), []));
+  const c101 = res.cases.find((c) => c.yil === 2026 && c.esas === 101);
+  assert.strictEqual(c101.davaTuru, 'bosanma_cekismeli');
+  assert.strictEqual(c101.rows.length, 2);
+  assert.strictEqual(Core.dueDate(c101.rows[0].adimlar[0], Core.legalOptions(c101)), '2026-03-11');
+  const c103 = res.cases.find((c) => c.yil === 2026 && c.esas === 103);
+  assert.strictEqual(c103.davali, 'Hasımsız');
+  assert.strictEqual(c103.usul, 'basit');
+
+  const existing = JSON.parse(JSON.stringify(res.cases));
+  const prev = existing.find((c) => c.yil === 2026 && c.esas === 103);
+  const prevId = prev.id;
+  prev.davaTuru = 'diger';
+  prev.usul = 'yazili';
+  prev.adliTatil = true;
+  prev.rows[0].adimlar[1] = { t: '2026-04-01', d: 'bekliyor' };
+  const updated = Import.entriesToImport(parsed.entries, existing, { updateExisting: true });
+  assert.strictEqual(updated.stats.mainUpdated, 4);
+  assert.strictEqual(updated.stats.mainAdded, 0);
+  assert.strictEqual(updated.stats.karsiUpdated, 2);
+  const updated103 = updated.cases.find((c) => c.yil === 2026 && c.esas === 103);
+  assert.strictEqual(updated103.id, prevId);
+  assert.strictEqual(updated103.davaTuru, 'cekismesiz_yargi');
+  assert.strictEqual(updated103.usul, 'basit');
+  assert.strictEqual(updated103.adliTatil, false);
+  assert.deepStrictEqual(updated103.rows[0].adimlar[1], { t: '', d: 'yok' });
+  updated.cases.forEach((c) => assert.deepStrictEqual(Core.validateCase(c), []));
 });
 
 test('app modülü Node içinde yüklenebiliyor', () => {

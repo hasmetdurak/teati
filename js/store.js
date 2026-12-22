@@ -9,6 +9,17 @@
   var KEY = 'teati.v1.data';
   var LEGACY_KEY = 'katip-teati-v2';
   var VERSION = 1;
+  var NOTIFY_MORNING_KEY = 'teati.v1.notified.morning';
+  var NOTIFY_EVENING_KEY = 'teati.v1.notified.evening';
+  var LAST_BACKUP_KEY = 'teati.v1.lastBackup';
+  var BACKUP_DISMISSED_KEY = 'teati.v1.backup.dismissed';
+  var BACKUP_REMINDER_DAYS = 7;
+  var STORAGE_KEYS = {
+    morning: NOTIFY_MORNING_KEY,
+    evening: NOTIFY_EVENING_KEY,
+    lastBackup: LAST_BACKUP_KEY,
+    backupDismissed: BACKUP_DISMISSED_KEY
+  };
 
   var DEFAULT_SETTINGS = {
     mode: 'mahkeme',
@@ -129,6 +140,71 @@
     };
   }
 
+  function readStored(key) {
+    var st = storage();
+    if (!st) return '';
+    try { return st.getItem(key) || ''; } catch (e) { return ''; }
+  }
+
+  function writeStored(key, value) {
+    var st = storage();
+    if (!st) return false;
+    try {
+      st.setItem(key, String(value));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function notificationKey(kind) {
+    if (kind === 'evening') return NOTIFY_EVENING_KEY;
+    if (kind === 'morning') return NOTIFY_MORNING_KEY;
+    return '';
+  }
+
+  function notificationShown(kind, todayIso) {
+    var key = notificationKey(kind);
+    if (!key) return false;
+    var today = Core.isValidISO(todayIso) ? todayIso : Core.todayISO();
+    return readStored(key) === today;
+  }
+
+  function markNotificationShown(kind, todayIso) {
+    var key = notificationKey(kind);
+    if (!key) return false;
+    var today = Core.isValidISO(todayIso) ? todayIso : Core.todayISO();
+    return writeStored(key, today);
+  }
+
+  function lastBackupDate() {
+    var v = readStored(LAST_BACKUP_KEY);
+    return Core.isValidISO(v) ? v : '';
+  }
+
+  function markBackupDone(todayIso) {
+    var today = Core.isValidISO(todayIso) ? todayIso : Core.todayISO();
+    return writeStored(LAST_BACKUP_KEY, today);
+  }
+
+  function backupDue(todayIso, hasCases) {
+    if (hasCases === false) return false;
+    var today = Core.isValidISO(todayIso) ? todayIso : Core.todayISO();
+    var last = lastBackupDate();
+    if (!last) return true;
+    return Core.diffDays(today, last) > BACKUP_REMINDER_DAYS;
+  }
+
+  function backupReminderDismissed(todayIso) {
+    var today = Core.isValidISO(todayIso) ? todayIso : Core.todayISO();
+    return readStored(BACKUP_DISMISSED_KEY) === today;
+  }
+
+  function dismissBackupReminder(todayIso) {
+    var today = Core.isValidISO(todayIso) ? todayIso : Core.todayISO();
+    return writeStored(BACKUP_DISMISSED_KEY, today);
+  }
+
   function save(data) {
     var st = storage();
     if (!st) throw new Error('Tarayıcı depolaması (localStorage) kullanılamıyor.');
@@ -220,6 +296,8 @@
     KEY: KEY,
     LEGACY_KEY: LEGACY_KEY,
     VERSION: VERSION,
+    STORAGE_KEYS: STORAGE_KEYS,
+    BACKUP_REMINDER_DAYS: BACKUP_REMINDER_DAYS,
     DEFAULT_SETTINGS: DEFAULT_SETTINGS,
     MODE_DEFAULTS: MODE_DEFAULTS,
     normalizeSettings: normalizeSettings,
@@ -231,7 +309,14 @@
     parseBackup: parseBackup,
     backupJSON: backupJSON,
     backupFilename: backupFilename,
-    isAvailable: isAvailable
+    isAvailable: isAvailable,
+    notificationShown: notificationShown,
+    markNotificationShown: markNotificationShown,
+    lastBackupDate: lastBackupDate,
+    markBackupDone: markBackupDone,
+    backupDue: backupDue,
+    backupReminderDismissed: backupReminderDismissed,
+    dismissBackupReminder: dismissBackupReminder
   };
 
   global.TeatiStore = api;

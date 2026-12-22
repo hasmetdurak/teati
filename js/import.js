@@ -43,6 +43,39 @@
     });
   });
 
+  var UYAP_HEADER_ALIASES = {
+    dosyaNo: ['dosyano'],
+    acilis: ['acilistarihi', 'acilistarih'],
+    davaTuru: ['davaturu'],
+    sifati: ['sifati'],
+    taraf: ['taraf', 'tarafadi', 'tarafunvani', 'tarafadiunvani'],
+    bilgi: ['kayittebligbilgisi', 'kayittebligi', 'kayitbilgisi'],
+    dava: ['davadilekcesi'],
+    cevap: ['cevapdilekcesi'],
+    cevaba: ['cevabacevap', 'cevabacevapdilekcesi'],
+    ikinci: ['2cevap', 'ikincicevap', '2cevapdilekcesi'],
+    delil: ['delildilekcesi'],
+    beyan: ['beyandilekcesi'],
+    karsi: ['karsidavadilekcesi']
+  };
+
+  var UYAP_HEADER_MAP = {};
+  Object.keys(UYAP_HEADER_ALIASES).forEach(function (canonical) {
+    UYAP_HEADER_ALIASES[canonical].forEach(function (alias) {
+      if (!UYAP_HEADER_MAP[alias]) UYAP_HEADER_MAP[alias] = canonical;
+    });
+  });
+
+  var UYAP_DOC_COLUMNS = [
+    { key: 'dava', label: 'Dava Dilekçesi' },
+    { key: 'cevap', label: 'Cevap Dilekçesi' },
+    { key: 'cevaba', label: 'Cevaba Cevap' },
+    { key: 'ikinci', label: '2. Cevap' },
+    { key: 'delil', label: 'Delil Dilekçesi' },
+    { key: 'beyan', label: 'Beyan Dilekçesi' },
+    { key: 'karsi', label: 'Karşı Dava Dilekçesi' }
+  ];
+
   var HEADER_LABELS = {
     year: 'Yıl',
     esas: 'Esas No',
@@ -223,6 +256,390 @@
     var esas = Number(m[2]);
     if (!isFinite(yil) || !isFinite(esas) || esas <= 0 || yil < 1900 || yil > 2200) return null;
     return { yil: yil, esas: esas, key: yil + '/' + esas };
+  }
+
+  function mapUyapHeaders(row) {
+    var map = {};
+    (row || []).forEach(function (cell, idx) {
+      var key = normKey(cell);
+      if (!key) return;
+      var canonical = UYAP_HEADER_MAP[key];
+      if (canonical && map[canonical] == null) map[canonical] = idx;
+    });
+    return map;
+  }
+
+  function detectUyapHeader(rows) {
+    var limit = Math.min((rows || []).length, 50);
+    for (var i = 0; i < limit; i += 1) {
+      var map = mapUyapHeaders(rows[i]);
+      if (map.dosyaNo != null && map.bilgi != null) return { index: i, map: map };
+    }
+    return null;
+  }
+
+  function parseUyapRef(value) {
+    var base = parseRef(value);
+    if (base) return base;
+    var s = toText(value);
+    var m = /(\d{4})\s*[\/\-\s]\s*(\d+)/.exec(s);
+    if (!m) return null;
+    var yil = Number(m[1]);
+    var esas = Number(m[2]);
+    if (!isFinite(yil) || !isFinite(esas) || esas <= 0 || yil < 1900 || yil > 2200) return null;
+    return { yil: yil, esas: esas, key: yil + '/' + esas };
+  }
+
+  function uyapRole(sifat) {
+    var k = normKey(sifat);
+    if (!k) return '';
+    if (k === 'davaci' || k === 'davacikarsidavali' || k === 'talepeden') return 'davaci';
+    if (k === 'davali' || k === 'davalikarsidavaci' || k === 'veli') return 'davali';
+    return '';
+  }
+
+  function isKarsiSifat(sifat) {
+    return normKey(sifat).indexOf('karsidava') > -1;
+  }
+
+  function uyapRecordType(value) {
+    var k = normKey(value);
+    if (!k) return '';
+    if (k.indexOf('kayit') > -1) return 'kayit';
+    if (k.indexOf('teblig') > -1) return 'teblig';
+    return '';
+  }
+
+  function rowHasUyapData(row, map) {
+    var keys = ['davaTuru', 'sifati', 'taraf', 'bilgi', 'dava', 'cevap', 'cevaba', 'ikinci', 'delil', 'beyan', 'karsi'];
+    for (var i = 0; i < keys.length; i += 1) {
+      if (!isBlank(field(row, map, keys[i]))) return true;
+    }
+    return false;
+  }
+
+  function dateForRole(parties, role, doc, rec) {
+    for (var i = 0; i < parties.length; i += 1) {
+      var p = parties[i];
+      if (p.role !== role) continue;
+      var d = p.dates && p.dates[rec] ? p.dates[rec][doc] : '';
+      if (d) return d;
+    }
+    return '';
+  }
+
+  function anyPartyDate(parties, doc, rec) {
+    for (var i = 0; i < parties.length; i += 1) {
+      var p = parties[i];
+      if (!p.role) continue;
+      var d = p.dates && p.dates[rec] ? p.dates[rec][doc] : '';
+      if (d) return d;
+    }
+    return '';
+  }
+
+  function dateForPreferred(parties, roles, doc, rec) {
+    for (var i = 0; i < roles.length; i += 1) {
+      var d = dateForRole(parties, roles[i], doc, rec);
+      if (d) return d;
+    }
+    return anyPartyDate(parties, doc, rec);
+  }
+
+  function createUyapGroup(rowNumber, rawRef, ref) {
+    return {
+      rowNumber: rowNumber,
+      refRaw: rawRef,
+      ref: ref,
+      konu: '',
+      davaTuruRaw: '',
+      hasKarsi: false,
+      parties: [],
+      errors: [],
+      pendingParty: null,
+      currentRole: ''
+    };
+  }
+
+  function startUyapParty(group, sifatRaw, tarafRaw) {
+    var role = uyapRole(sifatRaw);
+    var sifat = toText(sifatRaw);
+    var taraf = isBlank(tarafRaw) ? '' : toText(tarafRaw);
+    if (!role) {
+      group.pendingParty = null;
+      group.currentRole = '';
+      return;
+    }
+    var p = group.pendingParty;
+    if (!p || p.role !== role || (taraf && p.taraf && p.taraf !== taraf)) {
+      p = { role: role, sifat: sifat, taraf: taraf, dates: { kayit: {}, teblig: {} } };
+      group.parties.push(p);
+    } else {
+      if (taraf) p.taraf = taraf;
+      p.sifat = sifat;
+    }
+    group.pendingParty = p;
+    group.currentRole = role;
+  }
+
+  function continueUyapParty(group, tarafRaw) {
+    var p = group.pendingParty;
+    if (!p) return;
+    var taraf = toText(tarafRaw);
+    if (!taraf) return;
+    if (!p.taraf) {
+      p.taraf = taraf;
+      return;
+    }
+    if (p.taraf === taraf) return;
+    var next = { role: p.role, sifat: p.sifat, taraf: taraf, dates: { kayit: {}, teblig: {} } };
+    group.parties.push(next);
+    group.pendingParty = next;
+    group.currentRole = p.role;
+  }
+
+  function processUyapRow(group, row, map, rowNumber) {
+    var davaRaw = field(row, map, 'davaTuru');
+    if (!group.konu && !isBlank(davaRaw)) {
+      group.konu = toText(davaRaw);
+      group.davaTuruRaw = group.konu;
+    }
+    var sifatRaw = field(row, map, 'sifati');
+    var tarafRaw = field(row, map, 'taraf');
+    if (!isBlank(sifatRaw)) {
+      if (isKarsiSifat(sifatRaw)) group.hasKarsi = true;
+      startUyapParty(group, sifatRaw, tarafRaw);
+    } else if (!isBlank(tarafRaw)) {
+      continueUyapParty(group, tarafRaw);
+    }
+    var rec = uyapRecordType(field(row, map, 'bilgi'));
+    UYAP_DOC_COLUMNS.forEach(function (col) {
+      var raw = field(row, map, col.key);
+      if (isBlank(raw)) return;
+      var iso = parseDateLoose(raw);
+      if (!iso) {
+        if (group.pendingParty) {
+          group.errors.push('Satır ' + rowNumber + ': ' + col.label + ' tarihi okunamadı (“' + toText(raw) + '”).');
+        }
+        return;
+      }
+      if (col.key === 'karsi') group.hasKarsi = true;
+      if (rec && group.pendingParty && !group.pendingParty.dates[rec][col.key]) {
+        group.pendingParty.dates[rec][col.key] = iso;
+      }
+    });
+  }
+
+  function uyapPartyNames(parties, role) {
+    var out = [];
+    var seen = {};
+    parties.forEach(function (p) {
+      if (p.role !== role) return;
+      var name = toText(p.taraf);
+      if (!name) return;
+      var k = normKey(name);
+      if (seen[k]) return;
+      seen[k] = true;
+      out.push(name);
+    });
+    return out;
+  }
+
+  function buildKarsiSteps(parties, exempt, simple, hasKarsi) {
+    var yoks = [{ t: '', d: 'yok' }, { t: '', d: 'yok' }, { t: '', d: 'yok' }];
+    if (!hasKarsi) return null;
+    if (exempt) return yoks;
+    var karsiTeblig = dateForPreferred(parties, ['davaci', 'davali'], 'karsi', 'teblig');
+    var karsiKayit = dateForPreferred(parties, ['davali', 'davaci'], 'karsi', 'kayit');
+    var karsiBase = karsiTeblig || karsiKayit;
+    var kCevapKayit = dateForPreferred(parties, ['davaci', 'davali'], 'cevap', 'kayit');
+    var kCevapTeblig = dateForPreferred(parties, ['davali', 'davaci'], 'cevap', 'teblig');
+    var kCevabaKayit = dateForPreferred(parties, ['davali', 'davaci'], 'cevaba', 'kayit');
+    var kCevabaTeblig = dateForPreferred(parties, ['davaci', 'davali'], 'cevaba', 'teblig');
+    var kIkinciKayit = dateForPreferred(parties, ['davaci', 'davali'], 'ikinci', 'kayit');
+    var s0;
+    if (kCevapKayit) s0 = { t: kCevapTeblig || kCevapKayit, d: 'tamam' };
+    else if (karsiBase) s0 = { t: karsiBase, d: 'bekliyor' };
+    else s0 = { t: '', d: 'bekliyor' };
+    var s1;
+    if (exempt) s1 = { t: '', d: 'yok' };
+    else if (kCevabaKayit) s1 = { t: kCevabaTeblig || kCevabaKayit, d: 'tamam' };
+    else if (kCevapTeblig) s1 = { t: kCevapTeblig, d: 'bekliyor' };
+    else s1 = { t: '', d: 'yok' };
+    var s2;
+    if (exempt || s1.d === 'yok') s2 = { t: '', d: 'yok' };
+    else if (kIkinciKayit) s2 = { t: kCevabaTeblig || kIkinciKayit, d: 'tamam' };
+    else if (kCevabaTeblig) s2 = { t: kCevabaTeblig, d: 'bekliyor' };
+    else s2 = { t: '', d: 'yok' };
+    if (simple) {
+      s1 = { t: '', d: 'yok' };
+      s2 = { t: '', d: 'yok' };
+    }
+    return [s0, s1, s2];
+  }
+
+  function buildMainSteps(parties, exempt, simple) {
+    if (exempt) return [{ t: '', d: 'yok' }, { t: '', d: 'yok' }, { t: '', d: 'yok' }];
+    var davaTeblig = dateForPreferred(parties, ['davali', 'davaci'], 'dava', 'teblig');
+    var cevapKayit = dateForPreferred(parties, ['davali', 'davaci'], 'cevap', 'kayit');
+    var cevapTeblig = dateForPreferred(parties, ['davaci', 'davali'], 'cevap', 'teblig');
+    var cevabaKayit = dateForPreferred(parties, ['davaci', 'davali'], 'cevaba', 'kayit');
+    var cevabaTeblig = dateForPreferred(parties, ['davali', 'davaci'], 'cevaba', 'teblig');
+    var ikinciKayit = dateForPreferred(parties, ['davali', 'davaci'], 'ikinci', 'kayit');
+    var s0;
+    if (cevapKayit) s0 = { t: cevapTeblig || cevapKayit, d: 'tamam' };
+    else if (davaTeblig) s0 = { t: davaTeblig, d: 'bekliyor' };
+    else s0 = { t: '', d: 'bekliyor' };
+    var s1;
+    if (cevabaKayit) s1 = { t: cevabaTeblig || cevabaKayit, d: 'tamam' };
+    else if (cevapTeblig) s1 = { t: cevapTeblig, d: 'bekliyor' };
+    else s1 = { t: '', d: 'yok' };
+    var s2;
+    if (s1.d === 'yok') s2 = { t: '', d: 'yok' };
+    else if (ikinciKayit) s2 = { t: cevabaTeblig || ikinciKayit, d: 'tamam' };
+    else if (cevabaTeblig) s2 = { t: cevabaTeblig, d: 'bekliyor' };
+    else s2 = { t: '', d: 'yok' };
+    if (simple) {
+      s1 = { t: '', d: 'yok' };
+      s2 = { t: '', d: 'yok' };
+    }
+    return [s0, s1, s2];
+  }
+
+  function finalizeUyapGroup(group) {
+    if (!group) return [];
+    var errors = group.errors.slice();
+    if (!group.ref) {
+      errors.unshift('Satır ' + group.rowNumber + ': Dosya No okunamadı (“' + group.refRaw + '”).');
+    }
+    var davaciNames = uyapPartyNames(group.parties, 'davaci');
+    var davaliNames = uyapPartyNames(group.parties, 'davali');
+    var hasDavaliRole = group.parties.some(function (p) { return p.role === 'davali'; });
+    var hasimsiz = !hasDavaliRole;
+    var davaci = davaciNames.join(', ');
+    var davali = hasimsiz ? 'Hasımsız' : davaliNames.join(', ');
+    var davaTuru = Core.matchDavaTuru(group.davaTuruRaw);
+    var turInfo = Core.davaTuruInfo(davaTuru);
+    var usul = turInfo.usul;
+    var adliTatil = turInfo.adliTatil;
+    var anlasmali = normKey(group.davaTuruRaw).indexOf('anlasmali') > -1 || davaTuru === 'bosanma_anlasmali';
+    var exempt = anlasmali || hasimsiz;
+    var simple = usul === 'basit';
+    var steps = buildMainSteps(group.parties, exempt, simple);
+    var kSteps = buildKarsiSteps(group.parties, exempt, simple, group.hasKarsi);
+    var rowsForValidation = [{
+      tur: 'Asıl dava', ad: '', davaci: '', davali: '', adimlar: cloneSteps(steps)
+    }];
+    if (kSteps) {
+      rowsForValidation.push({
+        tur: 'Karşı dava', ad: '', davaci: '', davali: '', adimlar: cloneSteps(kSteps)
+      });
+    }
+    if (group.ref) {
+      var temp = {
+        id: 'u',
+        yil: group.ref.yil,
+        esas: group.ref.esas,
+        davaci: davaci,
+        davali: davali,
+        konu: group.konu,
+        davaTuru: turInfo.key,
+        usul: usul,
+        adliTatil: adliTatil,
+        onInc: '',
+        yapildi: false,
+        rows: rowsForValidation
+      };
+      Core.validateCase(temp).forEach(function (msg) {
+        errors.push('Satır ' + group.rowNumber + ': ' + msg);
+      });
+    }
+    errors = dedupe(errors);
+    var valid = errors.length === 0 && !!group.ref;
+    var refKey = group.ref ? group.ref.key : '';
+    var mainEntry = {
+      kind: 'main',
+      rowNumber: group.rowNumber,
+      valid: valid,
+      errors: errors.slice(),
+      ref: valid ? refKey : '',
+      yil: group.ref ? group.ref.yil : null,
+      esas: group.ref ? group.ref.esas : null,
+      davaci: davaci,
+      davali: davali,
+      konu: group.konu,
+      davaTuru: turInfo.key,
+      davaTuruLabel: turInfo.label,
+      usul: usul,
+      adliTatil: adliTatil,
+      onInc: '',
+      yapildi: false,
+      steps: steps,
+      source: 'uyap'
+    };
+    var out = [mainEntry];
+    if (kSteps) {
+      out.push({
+        kind: 'karsi',
+        rowNumber: group.rowNumber,
+        valid: valid,
+        errors: errors.slice(),
+        parentRef: refKey,
+        steps: kSteps,
+        source: 'uyap'
+      });
+    }
+    return out;
+  }
+
+  function parseUyapTable(rows, headerIndex, map) {
+    var entries = [];
+    var current = null;
+    var hRow = rows[headerIndex] || [];
+    var columns = [];
+    hRow.forEach(function (cell, idx) {
+      var canonical = UYAP_HEADER_MAP[normKey(cell)];
+      if (canonical && map[canonical] === idx) {
+        columns.push({ index: idx, canonical: canonical, label: String(cell).trim() });
+      }
+    });
+    for (var rIdx = headerIndex + 1; rIdx < rows.length; rIdx += 1) {
+      var row = rows[rIdx] || [];
+      var rowNumber = rIdx + 1;
+      var maybe = mapUyapHeaders(row);
+      if (maybe.dosyaNo != null && maybe.bilgi != null && Object.keys(maybe).length >= 3) continue;
+      var rawDosya = toText(field(row, map, 'dosyaNo'));
+      if (!isBlank(rawDosya)) {
+        var ref = parseUyapRef(rawDosya);
+        if (!ref && !rowHasUyapData(row, map)) continue;
+        if (current) entries = entries.concat(finalizeUyapGroup(current));
+        current = createUyapGroup(rowNumber, rawDosya, ref);
+        processUyapRow(current, row, map, rowNumber);
+        continue;
+      }
+      if (!current) continue;
+      if (!rowHasUyapData(row, map)) continue;
+      processUyapRow(current, row, map, rowNumber);
+    }
+    if (current) entries = entries.concat(finalizeUyapGroup(current));
+    if (!entries.length) {
+      return {
+        headerIndex: headerIndex,
+        headerMap: map,
+        columns: columns,
+        entries: [],
+        errors: ['UYAP başlığı bulundu ancak altında veri satırı yok.'],
+        format: 'uyap'
+      };
+    }
+    return {
+      headerIndex: headerIndex,
+      headerMap: map,
+      columns: columns,
+      entries: entries,
+      errors: [],
+      format: 'uyap'
+    };
   }
 
   function parseYear(value) {
@@ -446,6 +863,8 @@
 
   function parseTable(matrix) {
     var rows = Array.isArray(matrix) ? matrix : [];
+    var uyap = detectUyapHeader(rows);
+    if (uyap) return parseUyapTable(rows, uyap.index, uyap.map);
     var best = { idx: -1, map: null, score: 0 };
     var limit = Math.min(rows.length, 12);
     for (var i = 0; i < limit; i += 1) {
@@ -582,6 +1001,9 @@
           existing.konu = e.konu;
           existing.onInc = e.onInc;
           existing.yapildi = e.yapildi;
+          if (e.davaTuru != null) existing.davaTuru = e.davaTuru;
+          if (e.usul === 'yazili' || e.usul === 'basit') existing.usul = e.usul;
+          if (typeof e.adliTatil === 'boolean') existing.adliTatil = e.adliTatil;
           if (!existing.rows || !existing.rows.length) existing.rows = [Core.blankRow('Asıl dava')];
           existing.rows[0].tur = 'Asıl dava';
           existing.rows[0].ad = '';
@@ -603,6 +1025,9 @@
         konu: e.konu,
         onInc: e.onInc,
         yapildi: e.yapildi,
+        davaTuru: e.davaTuru != null ? e.davaTuru : 'diger',
+        usul: e.usul === 'yazili' || e.usul === 'basit' ? e.usul : undefined,
+        adliTatil: typeof e.adliTatil === 'boolean' ? e.adliTatil : undefined,
         rows: [{
           tur: 'Asıl dava',
           ad: '',

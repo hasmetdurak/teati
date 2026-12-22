@@ -62,6 +62,27 @@
   };
   var STATUS_KEYS = ['devam', 'uyari', 'yaklasan', 'planlandi', 'gecmis', 'yapildi'];
 
+  var USUL_LABELS = {
+    yazili: 'Yazılı yargılama',
+    basit: 'Basit yargılama'
+  };
+
+  var DAVA_TURLERI = {
+    asliye_hukuk_genel: { key: 'asliye_hukuk_genel', label: 'Asliye Hukuk (genel)', usul: 'yazili', adliTatil: true },
+    asliye_ticaret_genel: { key: 'asliye_ticaret_genel', label: 'Asliye Ticaret (genel)', usul: 'yazili', adliTatil: true },
+    bosanma_cekismeli: { key: 'bosanma_cekismeli', label: 'Çekişmeli boşanma', usul: 'yazili', adliTatil: true },
+    bosanma_anlasmali: { key: 'bosanma_anlasmali', label: 'Anlaşmalı boşanma', usul: 'basit', adliTatil: false },
+    mal_rejimi_esya: { key: 'mal_rejimi_esya', label: 'Mal rejimi / eşya', usul: 'yazili', adliTatil: true },
+    nafaka_velayet: { key: 'nafaka_velayet', label: 'Nafaka / velayet', usul: 'basit', adliTatil: false },
+    is_davasi: { key: 'is_davasi', label: 'İş davası', usul: 'basit', adliTatil: false },
+    tuketici: { key: 'tuketici', label: 'Tüketici', usul: 'basit', adliTatil: false },
+    sulh_hukuk: { key: 'sulh_hukuk', label: 'Sulh hukuk', usul: 'basit', adliTatil: false },
+    icra_hukuk: { key: 'icra_hukuk', label: 'İcra hukuk', usul: 'basit', adliTatil: false },
+    nufus_kayit: { key: 'nufus_kayit', label: 'Nüfus kayıt', usul: 'yazili', adliTatil: false },
+    cekismesiz_yargi: { key: 'cekismesiz_yargi', label: 'Çekişmesiz yargı', usul: 'basit', adliTatil: false },
+    diger: { key: 'diger', label: 'Diğer', usul: 'yazili', adliTatil: true }
+  };
+
   var AY = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
   var GUN = ['Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi'];
 
@@ -147,11 +168,13 @@
   };
 
   var HOLIDAY_SET = {};
+  var ARRIFE_SET = {};
   (function buildHolidays() {
     Object.keys(RELIGIOUS_HOLIDAYS).forEach(function (yili) {
       RELIGIOUS_HOLIDAYS[yili].forEach(function (range) {
         var start = range[0];
         var end = range[1];
+        ARRIFE_SET[addDays(start, -1)] = true;
         var c = start;
         var guard = 0;
         while (c && c <= end && guard < 20) {
@@ -162,6 +185,16 @@
       });
     });
   })();
+
+  function isAdliTatil(iso) {
+    if (!isValidISO(iso)) return false;
+    var md = iso.slice(5);
+    return md >= '07-20' && md <= '08-31';
+  }
+
+  function isHalfHoliday(iso) {
+    return isValidISO(iso) && !!ARRIFE_SET[iso];
+  }
 
   function isHoliday(iso) {
     if (!isValidISO(iso)) return false;
@@ -188,20 +221,29 @@
   }
 
   // HMK m.92-93: süre tebliğden itibaren işlemeye başlar; son gün tatile denk gelirse ilk iş gününe uzar.
-  function addLegalDays(iso, days) {
+  // HMK m.103-104: adli tatil (20 Temmuz – 31 Ağustos) içinde biten süreler 7 Eylül'e uzar.
+  function addLegalDays(iso, days, options) {
     if (!isValidISO(iso)) return '';
+    var opts = options && typeof options === 'object' ? options : {};
     var target = addDays(iso, typeof days === 'number' ? days : RESPONSE_DAYS);
+    if (opts.adliTatil === true && isAdliTatil(target)) {
+      target = target.slice(0, 4) + '-09-07';
+    }
     return nextBusinessDay(target);
   }
 
-  function dueDate(step) {
-    if (!step || !isValidISO(step.t)) return '';
-    return addLegalDays(step.t, RESPONSE_DAYS);
+  function legalOptions(c) {
+    return { adliTatil: !c || c.adliTatil !== false };
   }
 
-  function isStepLate(step, todayIso) {
+  function dueDate(step, options) {
+    if (!step || !isValidISO(step.t)) return '';
+    return addLegalDays(step.t, RESPONSE_DAYS, options);
+  }
+
+  function isStepLate(step, todayIso, options) {
     if (!step || step.d !== 'bekliyor' || !isValidISO(step.t)) return false;
-    return dueDate(step) < (todayIso || todayISO());
+    return dueDate(step, options) < (todayIso || todayISO());
   }
 
   function normalizeStepStatus(value) {
@@ -315,17 +357,21 @@
     }
     var yil = asInt(c.yil);
     var esas = asInt(c.esas);
-    return {
+    var out = {
       id: asString(c.id) || fallbackId || newId(),
       yil: yil,
       esas: esas,
       davaci: asString(c.davaci),
       davali: asString(c.davali),
       konu: asString(c.konu),
+      davaTuru: normalizeDavaTuru(c.davaTuru),
+      usul: c.usul === 'basit' || c.usul === 'yazili' ? c.usul : undefined,
+      adliTatil: typeof c.adliTatil === 'boolean' ? c.adliTatil : undefined,
       onInc: onInc,
       yapildi: !!c.yapildi && !!onInc,
       rows: normalizedRows
     };
+    return applyUsulRules(out);
   }
 
   function hasPending(c) {
@@ -388,6 +434,21 @@
     return null;
   }
 
+  function todayOnIncCases(cases, todayIso) {
+    var today = todayIso || todayISO();
+    return sortCases((cases || []).filter(function (c) {
+      return c && c.onInc === today && !c.yapildi;
+    }));
+  }
+
+  function criticalCases(cases, todayIso) {
+    var today = todayIso || todayISO();
+    return sortCases((cases || []).filter(function (c) {
+      if (!c) return false;
+      return caseStatus(c, today) === 'gecmis' || (c.onInc === today && !c.yapildi);
+    }));
+  }
+
   function caseCounts(cases, todayIso) {
     var today = todayIso || todayISO();
     var counts = { all: 0 };
@@ -423,6 +484,56 @@
       .replace(/î/g, 'i')
       .replace(/û/g, 'u');
     return s.replace(/\s+/g, ' ').trim();
+  }
+
+  function matchDavaTuru(text) {
+    var s = normSearch(text).replace(/[^a-z0-9]+/g, ' ').trim();
+    if (!s) return 'diger';
+    var has = function (needle) { return s.indexOf(needle) > -1; };
+    var hasWord = function (word) { return (' ' + s + ' ').indexOf(' ' + word + ' ') > -1; };
+    if (has('anlasmali') && has('bosanma')) return 'bosanma_anlasmali';
+    if (has('bosanma')) return 'bosanma_cekismeli';
+    if (has('mal rejimi') || has('katki payi') || has('katilma alacagi') || has('esya')) return 'mal_rejimi_esya';
+    if (has('nafaka') || has('velayet') || has('istirak') || has('yoksulluk')) return 'nafaka_velayet';
+    if (has('is davasi') || has('iscilik') || has('kidem') || has('ihbar tazminati') ||
+        has('is kazasi') || has('is hukuku') || has('is mahkemesi') || has('isci alacagi') ||
+        has('isci') || has('isveren') || has('ise iade') || hasWord('is')) return 'is_davasi';
+    if (has('tuketici')) return 'tuketici';
+    if (has('sulh')) return 'sulh_hukuk';
+    if (has('icra')) return 'icra_hukuk';
+    if (has('nufus')) return 'nufus_kayit';
+    if (has('cekismesiz')) return 'cekismesiz_yargi';
+    if (has('ticaret') || has('ticari')) return 'asliye_ticaret_genel';
+    if (has('asliye hukuk') || hasWord('asliye')) return 'asliye_hukuk_genel';
+    return 'diger';
+  }
+
+  function normalizeDavaTuru(value) {
+    if (value != null && DAVA_TURLERI[String(value)]) return String(value);
+    return matchDavaTuru(value);
+  }
+
+  function davaTuruInfo(value) {
+    return DAVA_TURLERI[normalizeDavaTuru(value)] || DAVA_TURLERI.diger;
+  }
+
+  function applyUsulRules(c) {
+    if (!c || typeof c !== 'object') return c;
+    var tur = normalizeDavaTuru(c.davaTuru);
+    var info = davaTuruInfo(tur);
+    var usul = c.usul === 'basit' || c.usul === 'yazili' ? c.usul : info.usul;
+    c.davaTuru = tur;
+    c.usul = usul;
+    if (typeof c.adliTatil !== 'boolean') c.adliTatil = info.adliTatil;
+    if (usul === 'basit' && Array.isArray(c.rows)) {
+      c.rows.forEach(function (row) {
+        if (!row || typeof row !== 'object') return;
+        if (!Array.isArray(row.adimlar) || row.adimlar.length < 3) row.adimlar = normalizeSteps(row.adimlar);
+        row.adimlar[1] = { t: '', d: 'yok' };
+        row.adimlar[2] = { t: '', d: 'yok' };
+      });
+    }
+    return c;
   }
 
   function searchText(c) {
@@ -464,7 +575,7 @@
       davaci: hasKarsi ? 'Davacı-Karşı Davalı' : 'Davacı',
       davali: hasKarsi ? 'Davalı-Karşı Davacı' : 'Davalı',
       karsiDavaci: 'Karşı davacı (Davalı-Karşı Davacı)',
-      karsiDavalı: 'Karşı davalı (Davacı-Karşı Davalı)',
+      karsiDavali: 'Karşı davalı (Davacı-Karşı Davalı)',
       birlesenDavaci: 'Davacı-Davalı',
       birlesenDavalı: 'Davalı-Davacı'
     };
@@ -485,6 +596,9 @@
     if (!asString(c.davali)) errors.push('Davalı adı gerekli.');
     if (c.onInc && !isValidISO(c.onInc)) errors.push('Ön inceleme tarihi geçersiz.');
     if (c.yapildi && !c.onInc) errors.push('“Ön inceleme yapıldı” için ön inceleme tarihi girin.');
+    if (c.davaTuru != null && !DAVA_TURLERI[c.davaTuru]) errors.push('Dava türü geçersiz.');
+    if (c.usul != null && c.usul !== 'yazili' && c.usul !== 'basit') errors.push('Yargılama usulü geçersiz.');
+    if (c.adliTatil != null && typeof c.adliTatil !== 'boolean') errors.push('Adli tatil alanı geçersiz.');
     var rows = Array.isArray(c.rows) ? c.rows : [];
     if (!rows.length) {
       errors.push('En az bir dava satırı olmalı.');
@@ -517,6 +631,9 @@
         if (stopped && d !== 'yok') {
           errors.push(tur + ' – ' + STEPS[j] + ': önceki adım “Yok” ise bu adım da “Yok” olmalı.');
         }
+        if (c.usul === 'basit' && j > 0 && d !== 'yok') {
+          errors.push(tur + ' – ' + STEPS[j] + ': basit yargılamada bu adım uygulanmaz.');
+        }
         if (d === 'yok') stopped = true;
         if (st.t && !isValidISO(st.t)) {
           errors.push(tur + ' – ' + STEPS[j] + ': tebliğ tarihi geçersiz.');
@@ -539,6 +656,8 @@
     RESPONSE_DAYS: RESPONSE_DAYS,
     STATUS_META: STATUS_META,
     STATUS_KEYS: STATUS_KEYS,
+    USUL_LABELS: USUL_LABELS,
+    DAVA_TURLERI: DAVA_TURLERI,
     AY: AY,
     GUN: GUN,
     pad2: pad2,
@@ -555,8 +674,11 @@
     monthOf: monthOf,
     isHoliday: isHoliday,
     isBusinessDay: isBusinessDay,
+    isAdliTatil: isAdliTatil,
+    isHalfHoliday: isHalfHoliday,
     nextBusinessDay: nextBusinessDay,
     addLegalDays: addLegalDays,
+    legalOptions: legalOptions,
     dueDate: dueDate,
     isStepLate: isStepLate,
     normalizeStepStatus: normalizeStepStatus,
@@ -570,9 +692,15 @@
     pendingStepInfo: pendingStepInfo,
     caseStatus: caseStatus,
     statusInfo: statusInfo,
+    todayOnIncCases: todayOnIncCases,
+    criticalCases: criticalCases,
     caseCounts: caseCounts,
     sortCases: sortCases,
     normSearch: normSearch,
+    matchDavaTuru: matchDavaTuru,
+    normalizeDavaTuru: normalizeDavaTuru,
+    davaTuruInfo: davaTuruInfo,
+    applyUsulRules: applyUsulRules,
     searchText: searchText,
     filterCases: filterCases,
     partyRoles: partyRoles,
