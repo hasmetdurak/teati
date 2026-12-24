@@ -17,7 +17,9 @@
     { wch: 6 }, { wch: 9 }, { wch: 26 }, { wch: 26 }, { wch: 20 },
     { wch: 15 }, { wch: 13 }, { wch: 19 }, { wch: 16 }, { wch: 17 },
     { wch: 14 }, { wch: 13 }, { wch: 9 }, { wch: 14 }, { wch: 12 },
-    { wch: 22 }, { wch: 22 }
+    { wch: 22 }, { wch: 22 },
+    { wch: 14 }, { wch: 28 }, { wch: 14 }, { wch: 15 },
+    { wch: 15 }, { wch: 18 }, { wch: 22 }, { wch: 15 }, { wch: 15 }
   ];
 
   var ICONS = {
@@ -46,10 +48,10 @@
     { key: 'devam', label: 'Teati devam', dot: 'g' },
     { key: 'uyari', label: 'Teati bitti – uyarı', dot: 'r' },
     { key: 'yaklasan', label: 'Ön inceleme yaklaşan', dot: 'o' },
-    { key: 'planlandi', label: 'Ön inceleme planlandı', dot: 'b' },
+    { key: 'bekletici', label: 'Bekletici meseleler', dot: 'b' },
+    { key: 'yurtdisi', label: 'Yurtdışındakiler', dot: 'o' },
     { key: 'gecmis', label: 'Tarihi geçen', dot: 'r' },
-    { key: 'yapildi', label: 'Yapıldı' },
-    { key: 'cal', label: 'Takvim' }
+    { key: 'yapildi', label: 'Yapıldı' }
   ];
 
   var VIEW_META = {
@@ -58,6 +60,8 @@
     uyari: { title: 'Teatisi biten dosyalar – işlem bekliyor' },
     yaklasan: { title: 'Ön incelemesi yaklaşan dosyalar' },
     planlandi: { title: 'Ön inceleme planlanan dosyalar' },
+    bekletici: { title: 'Bekletici meseleler' },
+    yurtdisi: { title: 'Yurtdışındakiler' },
     gecmis: { title: 'Ön inceleme tarihi geçen dosyalar' },
     yapildi: { title: 'Ön incelemesi yapılan dosyalar' },
     cal: { title: 'Ön inceleme takvimi' }
@@ -76,6 +80,8 @@
     data: null,
     view: 'all',
     query: '',
+    selectedIds: [],
+    bulkDeleteArmed: false,
     cal: { year: 0, month: 0, selected: '' },
     sidebarOpen: false,
     theme: 'system',
@@ -84,6 +90,9 @@
     edit: null,
     isNew: false,
     editErrors: [],
+    subModal: null,
+    subDraft: null,
+    subWasActive: false,
     deleteArmed: false,
     importCtx: null,
     importError: '',
@@ -95,7 +104,8 @@
 
   var NOTIFY_INTERVAL_MS = 30000;
   var notifyTimer = null;
-  var sessionNotified = { morning: '', evening: '' };
+  var sessionNotified = { morning: '', evening: '', bekletici: '', yurtdisi: '' };
+  var lastReminderSignature = null;
 
   function clone(value) {
     return JSON.parse(JSON.stringify(value));
@@ -156,6 +166,7 @@
   /* ---------- ana görünüm ---------- */
   function render() {
     if (!state.data) return;
+    pruneSelection();
     var today = Core.todayISO();
     var counts = Core.caseCounts(state.data.cases, today);
     var info = Store.orgInfo(state.data.settings);
@@ -163,7 +174,7 @@
     var app = document.getElementById('app');
     app.innerHTML =
       '<div class="shell">' +
-        renderSidebar(counts, info) +
+        renderSidebar(counts, info, today) +
         '<div class="sidebar-scrim' + (state.sidebarOpen ? ' show' : '') + '" data-act="close-sidebar"></div>' +
         '<div class="main-wrap">' +
           renderTopbar(meta) +
@@ -171,9 +182,24 @@
           renderBottomNav(counts) +
         '</div>' +
       '</div>';
+    syncSelectionDom();
   }
 
-  function renderSidebar(counts, info) {
+  function calendarMenuInfo(today) {
+    var iso = Core.isValidISO(today) ? today : Core.todayISO();
+    var ym = iso.slice(0, 7);
+    var count = 0;
+    var cases = state.data && state.data.cases ? state.data.cases : [];
+    cases.forEach(function (c) {
+      if (c.onInc && c.onInc.slice(0, 7) === ym) count += 1;
+    });
+    return {
+      label: Core.monthName(Number(iso.slice(5, 7)) - 1) + ' ' + iso.slice(0, 4),
+      count: count
+    };
+  }
+
+  function renderSidebar(counts, info, today) {
     var navHtml = VIEWS.map(function (v) {
       var count = counts[v.key];
       var on = state.view === v.key;
@@ -183,6 +209,8 @@
         (count != null ? '<span class="badge">' + count + '</span>' : '') +
       '</button>';
     }).join('');
+    var calInfo = calendarMenuInfo(today);
+    var calOn = state.view === 'cal';
     return '<aside class="sidebar' + (state.sidebarOpen ? ' open' : '') + '" id="sidebar" aria-label="Gezinme">' +
       '<div class="brand">' +
         '<div class="brand-mark" aria-hidden="true">DT</div>' +
@@ -193,6 +221,17 @@
       '</div>' +
       '<div class="side-label">Görünüm</div>' +
       '<nav class="side-nav">' + navHtml + '</nav>' +
+      '<div class="side-label">Takvim</div>' +
+      '<nav class="side-cal" aria-label="Takvim">' +
+        '<button type="button" class="side-cal-card' + (calOn ? ' on' : '') + '" data-act="nav" data-view="cal"' + (calOn ? ' aria-current="page"' : '') + '>' +
+          '<span class="side-cal-icon" aria-hidden="true">' + ICONS.calendar + '</span>' +
+          '<span class="side-cal-copy">' +
+            '<span class="side-cal-title">Ön inceleme takvimi</span>' +
+            '<span class="side-cal-sub">' + esc(calInfo.label) + ' · ' + calInfo.count + ' dosya</span>' +
+          '</span>' +
+          '<span class="side-cal-go" aria-hidden="true">' + ICONS.right + '</span>' +
+        '</button>' +
+      '</nav>' +
       '<div class="side-label">İşlemler</div>' +
       '<div class="side-actions">' +
         '<button type="button" class="side-action" data-act="new-case">' + ICONS.plus + '<span>Yeni dosya</span></button>' +
@@ -215,6 +254,7 @@
       '<div class="topbar-actions">' +
         '<button type="button" class="btn ghost hide-sm" data-act="open-import">' + ICONS.upload + '<span>İçe Aktar</span></button>' +
         '<button type="button" class="btn ghost hide-sm" data-act="open-export">' + ICONS.download + '<span>Dışa Aktar</span></button>' +
+        '<button type="button" class="btn ghost hide-sm topbar-cal' + (state.view === 'cal' ? ' on' : '') + '" data-act="nav" data-view="cal"' + (state.view === 'cal' ? ' aria-current="page"' : '') + '>' + ICONS.calendar + '<span>Takvim</span></button>' +
         '<button type="button" class="btn primary" data-act="new-case">' + ICONS.plus + '<span>Yeni dosya</span></button>' +
       '</div>' +
     '</header>';
@@ -235,6 +275,54 @@
     '</nav>';
   }
 
+  function reminderItemHtml(kind, c) {
+    var detail = '';
+    if (kind === 'bekletici') {
+      detail = 'Mahkeme: ' + esc(c.bekleticiMahkeme || '—') +
+        ' · Esas: ' + esc(c.bekleticiEsas || '—') +
+        (Core.isValidISO(c.bekleticiSonSoru)
+          ? ' · Son sorma: ' + esc(Core.formatDate(c.bekleticiSonSoru))
+          : ' · Henüz sorulmadı');
+    } else {
+      var next = Core.yurtdisiNextDue(c);
+      detail = 'Ülke: ' + esc(c.yurtdisiUlke || '—') +
+        ' · Konsolosluk: ' + esc(c.yurtdisiKonsolosluk || '—') +
+        ' · Başlangıç: ' + (Core.isValidISO(c.yurtdisiBaslangic) ? esc(Core.formatDate(c.yurtdisiBaslangic)) : '—') +
+        ' · Son sorma: ' + (Core.isValidISO(c.yurtdisiSonSoru) ? esc(Core.formatDate(c.yurtdisiSonSoru)) : '—') +
+        ' · Sonraki: ' + (next ? esc(Core.formatDate(next)) : '—');
+    }
+    return '<li class="reminder-item">' +
+      '<button type="button" class="reminder-ref" data-open="' + esc(c.id) + '" title="Dosyayı aç">' +
+        esc(c.yil) + '/' + esc(c.esas) + '</button>' +
+      '<span class="reminder-detail">' + detail + '</span>' +
+      '<button type="button" class="btn primary sm reminder-btn" data-act="' + kind + '-asked" data-id="' + esc(c.id) + '">Soruldu</button>' +
+    '</li>';
+  }
+
+  function reminderCardHtml(kind, list) {
+    var isBekletici = kind === 'bekletici';
+    return '<section class="reminder-card reminder-' + kind + '" aria-label="' + (isBekletici ? 'Bekletici mesele hatırlatması' : 'Yurtdışı tebligat hatırlatması') + '">' +
+      '<div class="reminder-head">' +
+        '<span class="reminder-icon" aria-hidden="true">' + ICONS.alert + '</span>' +
+        '<div>' +
+          '<div class="reminder-kicker">' + (isBekletici ? 'HMK m.165 · Aylık hatırlatma' : 'Yurtdışı tebligat · 3 aylık hatırlatma') + '</div>' +
+          '<div class="reminder-title">' + (isBekletici ? 'Bekletici mesele akıbeti sorulmalı' : 'Yurtdışı tebligat akıbeti sorulmalı') + '</div>' +
+        '</div>' +
+      '</div>' +
+      '<ul class="reminder-list">' + list.map(function (c) { return reminderItemHtml(kind, c); }).join('') + '</ul>' +
+    '</section>';
+  }
+
+  function reminderBannersHtml(today) {
+    var cases = state.data && state.data.cases ? state.data.cases : [];
+    var html = '';
+    var bekletici = Core.bekleticiReminderCases(cases, today);
+    var yurtdisi = Core.yurtdisiReminderCases(cases, today);
+    if (bekletici.length) html += reminderCardHtml('bekletici', bekletici);
+    if (yurtdisi.length) html += reminderCardHtml('yurtdisi', yurtdisi);
+    return html;
+  }
+
   function backupBannerHtml(today) {
     var cases = state.data && state.data.cases ? state.data.cases : [];
     if (!cases.length) return '';
@@ -252,6 +340,7 @@
 
   function renderContent(counts, today) {
     var html = '';
+    html += reminderBannersHtml(today);
     html += backupBannerHtml(today);
     if (!state.storageOk) {
       html += '<div class="banner warn" role="status">' + ICONS.alert +
@@ -283,12 +372,13 @@
     html += '<div class="view-bar">' +
       '<span class="view-count" id="resultCount">' + esc(countText) + '</span>' +
       '<div class="search">' + ICONS.search +
-        '<input type="search" id="searchInput" placeholder="Esas no, taraf veya konu ara…" aria-label="Dosya ara" autocomplete="off" value="' + esc(state.query) + '">' +
+        '<input type="search" id="searchInput" placeholder="Esas no, taraf veya konu ara…" aria-label="Dosya ara" autocomplete="off" maxlength="' + Core.LIMITS.MAX_QUERY_LENGTH + '" value="' + esc(state.query) + '">' +
         '<button type="button" class="search-clear" id="searchClear" data-act="clear-search" aria-label="Aramayı temizle"' + (state.query ? '' : ' hidden') + '>' + ICONS.close + '</button>' +
       '</div>' +
     '</div>' +
+    '<div id="bulkHost">' + bulkBarHtml() + '</div>' +
     UI.renderLegend() +
-    '<div id="tableHost">' + UI.renderTable(filtered, today) + '</div>';
+    '<div id="tableHost">' + UI.renderTable(filtered, today, { selectable: true, selected: selectedMap() }) + '</div>';
     return html;
   }
 
@@ -304,7 +394,122 @@
     if (rc) rc.textContent = hasQuery ? (filtered.length + ' / ' + baseCount + ' dosya') : (filtered.length + ' dosya');
     var clear = document.getElementById('searchClear');
     if (clear) clear.hidden = !state.query;
-    host.innerHTML = UI.renderTable(filtered, today);
+    host.innerHTML = UI.renderTable(filtered, today, { selectable: true, selected: selectedMap() });
+    syncSelectionDom();
+  }
+
+  /* ---------- toplu seçim ve silme ---------- */
+  function clearSelectionState() {
+    state.selectedIds = [];
+    state.bulkDeleteArmed = false;
+  }
+
+  function pruneSelection() {
+    if (!state.selectedIds.length) {
+      state.bulkDeleteArmed = false;
+      return;
+    }
+    var valid = {};
+    var cases = state.data && state.data.cases ? state.data.cases : [];
+    cases.forEach(function (c) { valid[c.id] = true; });
+    state.selectedIds = state.selectedIds.filter(function (id) { return !!valid[id]; });
+    if (!state.selectedIds.length) state.bulkDeleteArmed = false;
+  }
+
+  function selectedMap() {
+    var map = {};
+    state.selectedIds.forEach(function (id) { map[id] = true; });
+    return map;
+  }
+
+  function bulkBarHtml() {
+    var n = state.selectedIds.length;
+    if (!n) return '';
+    var armed = state.bulkDeleteArmed;
+    var label = armed
+      ? (n > 1 ? 'Emin misiniz? ' + n + ' dosyayı sil' : 'Emin misiniz? Dosyayı sil')
+      : (n > 1 ? 'Tümünü sil (' + n + ')' : 'Seçileni sil');
+    return '<div class="bulk-bar' + (armed ? ' armed' : '') + '" role="region" aria-label="Seçili dosya işlemleri">' +
+      '<span class="bulk-count"><b>' + n + '</b> dosya seçildi</span>' +
+      (armed ? '<span class="bulk-warn">Bu işlem geri alınamaz.</span>' : '') +
+      '<div class="bulk-actions">' +
+        '<button type="button" class="btn ghost sm" data-act="clear-selection">Seçimi temizle</button>' +
+        '<button type="button" class="btn danger sm' + (armed ? ' armed' : '') + '" data-act="bulk-delete">' + label + '</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function syncSelectionDom() {
+    var boxes = document.querySelectorAll('[data-select-case]');
+    var checked = 0;
+    for (var i = 0; i < boxes.length; i += 1) {
+      var box = boxes[i];
+      var on = state.selectedIds.indexOf(box.getAttribute('data-select-case')) > -1;
+      box.checked = on;
+      if (on) checked += 1;
+      var group = box.closest ? box.closest('tbody.case-group') : null;
+      if (group) group.classList.toggle('selected', on);
+    }
+    var all = document.getElementById('selectAllRows');
+    if (all) {
+      all.checked = boxes.length > 0 && checked === boxes.length;
+      all.indeterminate = checked > 0 && checked < boxes.length;
+      all.disabled = boxes.length === 0;
+    }
+    var host = document.getElementById('bulkHost');
+    if (host) host.innerHTML = bulkBarHtml();
+  }
+
+  function toggleSelect(id, checked) {
+    if (!findCase(id)) {
+      syncSelectionDom();
+      return;
+    }
+    var idx = state.selectedIds.indexOf(id);
+    if (checked && idx === -1) state.selectedIds.push(id);
+    else if (!checked && idx > -1) state.selectedIds.splice(idx, 1);
+    state.bulkDeleteArmed = false;
+    syncSelectionDom();
+  }
+
+  function selectAllVisible(checked) {
+    var visible = Core.filterCases(state.data.cases, state.view, state.query, Core.todayISO());
+    if (checked) {
+      visible.forEach(function (c) {
+        if (state.selectedIds.indexOf(c.id) === -1) state.selectedIds.push(c.id);
+      });
+    } else {
+      var remove = {};
+      visible.forEach(function (c) { remove[c.id] = true; });
+      state.selectedIds = state.selectedIds.filter(function (id) { return !remove[id]; });
+    }
+    state.bulkDeleteArmed = false;
+    syncSelectionDom();
+  }
+
+  function clearSelection() {
+    clearSelectionState();
+    syncSelectionDom();
+  }
+
+  function bulkDelete() {
+    var ids = state.selectedIds.slice();
+    if (!ids.length) return;
+    if (!state.bulkDeleteArmed) {
+      state.bulkDeleteArmed = true;
+      syncSelectionDom();
+      focusEl('[data-act="bulk-delete"]');
+      return;
+    }
+    var remove = {};
+    ids.forEach(function (id) { remove[id] = true; });
+    var before = state.data.cases.length;
+    state.data.cases = state.data.cases.filter(function (c) { return !remove[c.id]; });
+    var removed = before - state.data.cases.length;
+    clearSelectionState();
+    persist();
+    render();
+    toast(removed === 1 ? '1 dosya silindi.' : removed + ' dosya silindi.', 'ok');
   }
 
   function renderCalendarView(today) {
@@ -324,6 +529,7 @@
 
   function setView(view) {
     if (!VIEW_META[view]) return;
+    clearSelectionState();
     state.view = view;
     state.query = '';
     state.sidebarOpen = false;
@@ -390,8 +596,10 @@
       return;
     }
     var html = '';
-    if (state.modal === 'edit') html = editModalHtml();
-    else if (state.modal === 'import') html = importModalHtml();
+    if (state.modal === 'edit') {
+      html = editModalHtml();
+      if (state.subModal) html += subModalHtml();
+    } else if (state.modal === 'import') html = importModalHtml();
     else if (state.modal === 'export') html = exportModalHtml();
     else if (state.modal === 'settings') html = settingsModalHtml();
     root.innerHTML = html;
@@ -409,6 +617,9 @@
     state.edit = null;
     state.isNew = false;
     state.editErrors = [];
+    state.subModal = null;
+    state.subDraft = null;
+    state.subWasActive = false;
     state.deleteArmed = false;
     state.pendingRestore = null;
     state.restoreError = '';
@@ -490,11 +701,11 @@
     if (isBirlesen) {
       html += '<div class="sub-fields">' +
         '<div class="field"><label>Birleşen esas no</label>' +
-          '<input type="text" data-row-field="ad" data-row="' + i + '" value="' + esc(row.ad || '') + '" placeholder="Örn. 2025/410" autocomplete="off"></div>' +
+          '<input type="text" data-row-field="ad" data-row="' + i + '" maxlength="' + Core.LIMITS.MAX_TEXT + '" value="' + esc(row.ad || '') + '" placeholder="Örn. 2025/410" autocomplete="off"></div>' +
         '<div class="field"><label>Davacı-Davalı</label>' +
-          '<input type="text" data-row-field="davaci" data-row="' + i + '" value="' + esc(row.davaci || '') + '" placeholder="Birleşen dava davacısı" autocomplete="off"></div>' +
+          '<input type="text" data-row-field="davaci" data-row="' + i + '" maxlength="' + Core.LIMITS.MAX_TEXT + '" value="' + esc(row.davaci || '') + '" placeholder="Birleşen dava davacısı" autocomplete="off"></div>' +
         '<div class="field"><label>Davalı-Davacı</label>' +
-          '<input type="text" data-row-field="davali" data-row="' + i + '" value="' + esc(row.davali || '') + '" placeholder="Birleşen dava davalısı" autocomplete="off"></div>' +
+          '<input type="text" data-row-field="davali" data-row="' + i + '" maxlength="' + Core.LIMITS.MAX_TEXT + '" value="' + esc(row.davali || '') + '" placeholder="Birleşen dava davalısı" autocomplete="off"></div>' +
       '</div>';
     }
     html += '<div class="steps-editor">';
@@ -506,6 +717,236 @@
     }
     html += '</div></div>';
     return html;
+  }
+
+  function editFlagDetailHtml(kind, e) {
+    var active = kind === 'bekletici' ? !!e.bekletici : !!e.yurtdisi;
+    if (!active) return '';
+    var text = '';
+    if (kind === 'bekletici') {
+      text = 'Mahkeme: ' + esc(e.bekleticiMahkeme || '—') +
+        ' · Esas: ' + esc(e.bekleticiEsas || '—') +
+        ' · Son soru: ' + (Core.isValidISO(e.bekleticiSonSoru) ? esc(Core.formatDate(e.bekleticiSonSoru)) : '—');
+    } else {
+      text = 'Ülke: ' + esc(e.yurtdisiUlke || '—') +
+        ' · Konsolosluk: ' + esc(e.yurtdisiKonsolosluk || '—') +
+        ' · Başlangıç: ' + (Core.isValidISO(e.yurtdisiBaslangic) ? esc(Core.formatDate(e.yurtdisiBaslangic)) : '—') +
+        ' · Son soru: ' + (Core.isValidISO(e.yurtdisiSonSoru) ? esc(Core.formatDate(e.yurtdisiSonSoru)) : '—');
+    }
+    return '<div class="check-detail">' +
+      '<span class="check-detail-text">' + text + '</span>' +
+      '<button type="button" class="btn-link" data-act="edit-' + kind + '">Bilgileri düzenle</button>' +
+    '</div>';
+  }
+
+  function clearFlagFields(kind, e) {
+    if (!e) return;
+    if (kind === 'bekletici') {
+      e.bekletici = false;
+      e.bekleticiMahkeme = '';
+      e.bekleticiEsas = '';
+      e.bekleticiSonSoru = '';
+    } else {
+      e.yurtdisi = false;
+      e.yurtdisiUlke = '';
+      e.yurtdisiKonsolosluk = '';
+      e.yurtdisiBaslangic = '';
+      e.yurtdisiSonSoru = '';
+    }
+  }
+
+  function openSubModal(kind, wasActive) {
+    if (!state.edit || (kind !== 'bekletici' && kind !== 'yurtdisi')) return;
+    var e = state.edit;
+    state.subModal = kind;
+    state.subWasActive = !!wasActive;
+    if (kind === 'bekletici') {
+      state.subDraft = {
+        bekleticiMahkeme: e.bekleticiMahkeme || '',
+        bekleticiEsas: e.bekleticiEsas || '',
+        bekleticiSonSoru: e.bekleticiSonSoru || Core.todayISO()
+      };
+    } else {
+      state.subDraft = {
+        yurtdisiUlke: e.yurtdisiUlke || '',
+        yurtdisiKonsolosluk: e.yurtdisiKonsolosluk || '',
+        yurtdisiBaslangic: e.yurtdisiBaslangic || Core.todayISO(),
+        yurtdisiSonSoru: e.yurtdisiSonSoru || ''
+      };
+    }
+    renderModal();
+    focusEl(kind === 'bekletici' ? '#sub-mahkeme' : '#sub-ulke');
+  }
+
+  function openSubFromEdit(kind) {
+    if (!state.edit) return;
+    pullEditForm();
+    openSubModal(kind, true);
+  }
+
+  function handleEditFlagToggle(kind, checked) {
+    if (!state.edit) return;
+    var wasActive = !!state.edit[kind];
+    pullEditForm();
+    if (checked) {
+      openSubModal(kind, wasActive);
+      return;
+    }
+    clearFlagFields(kind, state.edit);
+    state.editErrors = [];
+    rerenderEditKeepScroll('[data-field="' + kind + '"]');
+  }
+
+  function pullSubForm() {
+    var d = state.subDraft;
+    if (!d) return d;
+    var form = document.getElementById('subForm');
+    if (!form) return d;
+    ['bekleticiMahkeme', 'bekleticiEsas', 'bekleticiSonSoru',
+      'yurtdisiUlke', 'yurtdisiKonsolosluk', 'yurtdisiBaslangic', 'yurtdisiSonSoru'
+    ].forEach(function (name) {
+      var el = form.querySelector('[data-sub-field="' + name + '"]');
+      if (el) d[name] = el.value;
+    });
+    return d;
+  }
+
+  function cancelSubModal() {
+    var kind = state.subModal;
+    if (!kind) return;
+    var wasActive = state.subWasActive;
+    state.subModal = null;
+    state.subDraft = null;
+    state.subWasActive = false;
+    if (state.edit && !wasActive) clearFlagFields(kind, state.edit);
+    if (state.modal === 'edit') {
+      rerenderEditKeepScroll('[data-field="' + kind + '"]');
+    } else {
+      renderModal();
+    }
+  }
+
+  function saveSubModal() {
+    var kind = state.subModal;
+    var e = state.edit;
+    var d = pullSubForm();
+    if (!kind || !e || !d) return;
+    if (kind === 'bekletici') {
+      var mahkeme = String(d.bekleticiMahkeme || '').trim();
+      var esas = String(d.bekleticiEsas || '').trim();
+      var sonSoru = String(d.bekleticiSonSoru || '').trim();
+      if (!mahkeme) {
+        toast('Bekletici mesele için mahkeme adı gerekli.', 'warn');
+        focusEl('#sub-mahkeme');
+        return;
+      }
+      if (!esas) {
+        toast('Bekletici mesele için esas numarası gerekli.', 'warn');
+        focusEl('#sub-esas');
+        return;
+      }
+      if (sonSoru && !Core.isValidISO(sonSoru)) {
+        toast('Bekletici mesele son sorma tarihi geçersiz.', 'warn');
+        focusEl('#sub-bekletici-son');
+        return;
+      }
+      e.bekletici = true;
+      e.bekleticiMahkeme = mahkeme;
+      e.bekleticiEsas = esas;
+      e.bekleticiSonSoru = sonSoru;
+    } else {
+      var ulke = String(d.yurtdisiUlke || '').trim();
+      var konsolosluk = String(d.yurtdisiKonsolosluk || '').trim();
+      var baslangic = String(d.yurtdisiBaslangic || '').trim();
+      var ySon = String(d.yurtdisiSonSoru || '').trim();
+      if (!ulke) {
+        toast('Yurtdışı tebligat için ülke gerekli.', 'warn');
+        focusEl('#sub-ulke');
+        return;
+      }
+      if (!konsolosluk) {
+        toast('Yurtdışı tebligat için konsolosluk gerekli.', 'warn');
+        focusEl('#sub-konsolosluk');
+        return;
+      }
+      if (baslangic && !Core.isValidISO(baslangic)) {
+        toast('Yurtdışı tebligat başlangıç tarihi geçersiz.', 'warn');
+        focusEl('#sub-yurtdisi-baslangic');
+        return;
+      }
+      if (ySon && !Core.isValidISO(ySon)) {
+        toast('Yurtdışı tebligat son sorma tarihi geçersiz.', 'warn');
+        focusEl('#sub-yurtdisi-son');
+        return;
+      }
+      if (!baslangic && !ySon) baslangic = Core.todayISO();
+      e.yurtdisi = true;
+      e.yurtdisiUlke = ulke;
+      e.yurtdisiKonsolosluk = konsolosluk;
+      e.yurtdisiBaslangic = baslangic;
+      e.yurtdisiSonSoru = ySon;
+    }
+    state.subModal = null;
+    state.subDraft = null;
+    state.subWasActive = false;
+    state.editErrors = [];
+    rerenderEditKeepScroll('[data-act="edit-' + kind + '"]');
+  }
+
+  function subModalHtml() {
+    if (!state.subModal || !state.subDraft) return '';
+    var kind = state.subModal;
+    var d = state.subDraft;
+    var isBekletici = kind === 'bekletici';
+    var fields = '';
+    if (isBekletici) {
+      fields = '<div class="form-grid">' +
+        '<div class="field f-6"><label for="sub-mahkeme">Mahkeme</label>' +
+          '<input type="text" id="sub-mahkeme" data-sub-field="bekleticiMahkeme" maxlength="' + Core.LIMITS.MAX_BEKLETICI_MAHKEME + '" value="' + esc(d.bekleticiMahkeme || '') + '" placeholder="Örn. İstanbul 3. Asliye Hukuk Mahkemesi" autocomplete="off"></div>' +
+        '<div class="field f-6"><label for="sub-esas">Esas no</label>' +
+          '<input type="text" id="sub-esas" data-sub-field="bekleticiEsas" maxlength="' + Core.LIMITS.MAX_BEKLETICI_ESAS + '" value="' + esc(d.bekleticiEsas || '') + '" placeholder="Örn. 2025/812" autocomplete="off"></div>' +
+        '<div class="field f-6"><label for="sub-bekletici-son">Son sorma tarihi</label>' +
+          '<input type="date" id="sub-bekletici-son" data-sub-field="bekleticiSonSoru" value="' + esc(d.bekleticiSonSoru || '') + '"></div>' +
+      '</div>' +
+      '<div class="legal-box">' +
+        '<div class="legal-title">HMK m.165 – Bekletici sorun</div>' +
+        '<p class="legal-summary">' + esc(Core.HMK_BEKLETICI_SUMMARY) + '</p>' +
+        '<details class="legal-more"><summary>Maddenin tam metni</summary>' +
+          '<p>' + esc(Core.HMK_BEKLETICI_TEXT) + '</p>' +
+        '</details>' +
+      '</div>';
+    } else {
+      fields = '<div class="form-grid">' +
+        '<div class="field f-6"><label for="sub-ulke">Ülke</label>' +
+          '<input type="text" id="sub-ulke" data-sub-field="yurtdisiUlke" maxlength="' + Core.LIMITS.MAX_YURTDISI_ULKE + '" value="' + esc(d.yurtdisiUlke || '') + '" placeholder="Örn. Almanya" autocomplete="off"></div>' +
+        '<div class="field f-6"><label for="sub-konsolosluk">Konsolosluk</label>' +
+          '<input type="text" id="sub-konsolosluk" data-sub-field="yurtdisiKonsolosluk" maxlength="' + Core.LIMITS.MAX_YURTDISI_KONSOLOSLUK + '" value="' + esc(d.yurtdisiKonsolosluk || '') + '" placeholder="Örn. Münih Başkonsolosluğu" autocomplete="off"></div>' +
+        '<div class="field f-6"><label for="sub-yurtdisi-baslangic">Başlangıç tarihi</label>' +
+          '<input type="date" id="sub-yurtdisi-baslangic" data-sub-field="yurtdisiBaslangic" value="' + esc(d.yurtdisiBaslangic || '') + '"></div>' +
+        '<div class="field f-6"><label for="sub-yurtdisi-son">Son sorma tarihi</label>' +
+          '<input type="date" id="sub-yurtdisi-son" data-sub-field="yurtdisiSonSoru" value="' + esc(d.yurtdisiSonSoru || '') + '"></div>' +
+      '</div>' +
+      '<div class="help">Yurtdışı tebligat hatırlatması, son sorma tarihinden itibaren 3 ayda bir tekrarlanır. Henüz sorulmadıysa başlangıç tarihi esas alınır.</div>';
+    }
+    return '<div class="modal-backdrop sub-backdrop" data-act="sub-backdrop">' +
+      '<div class="modal modal-sub" role="dialog" aria-modal="true" aria-labelledby="subModalTitle" tabindex="-1">' +
+        '<form id="subForm" novalidate>' +
+          '<div class="modal-head">' +
+            '<div><div class="eyebrow">' + (isBekletici ? 'HMK m.165' : 'Yurtdışı tebligat') + '</div>' +
+              '<h3 class="modal-title" id="subModalTitle">' + (isBekletici ? 'Bekletici mesele bilgileri' : 'Yurtdışı tebligat bilgileri') + '</h3></div>' +
+            '<button type="button" class="icon-btn" data-act="sub-cancel" aria-label="Kapat">' + ICONS.close + '</button>' +
+          '</div>' +
+          '<div class="modal-body">' + fields + '</div>' +
+          '<div class="modal-foot">' +
+            '<span class="modal-note">' + (isBekletici ? 'Her ayın 1’inden itibaren akıbet sorma hatırlatması yapılır.' : 'Akıbet sorma hatırlatması 3 ayda bir yapılır.') + '</span>' +
+            '<div class="foot-right">' +
+              '<button type="button" class="btn ghost" data-act="sub-cancel">Vazgeç</button>' +
+              '<button type="submit" class="btn primary">Kaydet</button>' +
+            '</div>' +
+          '</div>' +
+        '</form>' +
+      '</div>' +
+    '</div>';
   }
 
   function editModalHtml() {
@@ -530,15 +971,15 @@
           '<div class="field f-1"><label for="f-yil">Yıl</label>' +
             '<input type="number" id="f-yil" data-field="yil" inputmode="numeric" min="1900" max="2200" value="' + esc(e.yil) + '" placeholder="2025"></div>' +
           '<div class="field f-2"><label for="f-esas">Esas no</label>' +
-            '<input type="number" id="f-esas" data-field="esas" inputmode="numeric" min="1" value="' + esc(e.esas) + '" placeholder="123"></div>' +
+            '<input type="number" id="f-esas" data-field="esas" inputmode="numeric" min="1" max="' + Core.LIMITS.MAX_ESAS + '" value="' + esc(e.esas) + '" placeholder="123"></div>' +
           '<div class="field f-3"><label for="f-oninc">Ön inceleme duruşma tarihi</label>' +
             '<input type="date" id="f-oninc" data-field="onInc" value="' + esc(e.onInc || '') + '"></div>' +
           '<div class="field f-3"><label for="f-davaci">' + esc(roles.davaci) + '</label>' +
-            '<input type="text" id="f-davaci" data-field="davaci" value="' + esc(e.davaci || '') + '" placeholder="Ad Soyad / unvan" autocomplete="off"></div>' +
+            '<input type="text" id="f-davaci" data-field="davaci" maxlength="' + Core.LIMITS.MAX_TEXT + '" value="' + esc(e.davaci || '') + '" placeholder="Ad Soyad / unvan" autocomplete="off"></div>' +
           '<div class="field f-3"><label for="f-davali">' + esc(roles.davali) + '</label>' +
-            '<input type="text" id="f-davali" data-field="davali" value="' + esc(e.davali || '') + '" placeholder="Ad Soyad / unvan" autocomplete="off"></div>' +
+            '<input type="text" id="f-davali" data-field="davali" maxlength="' + Core.LIMITS.MAX_TEXT + '" value="' + esc(e.davali || '') + '" placeholder="Ad Soyad / unvan" autocomplete="off"></div>' +
           '<div class="field f-2"><label for="f-konu">Konu</label>' +
-            '<input type="text" id="f-konu" data-field="konu" value="' + esc(e.konu || '') + '" placeholder="Dava konusu (isteğe bağlı)" autocomplete="off"></div>' +
+            '<input type="text" id="f-konu" data-field="konu" maxlength="' + Core.LIMITS.MAX_TEXT + '" value="' + esc(e.konu || '') + '" placeholder="Dava konusu (isteğe bağlı)" autocomplete="off"></div>' +
           '<div class="field f-2"><label for="f-davaTuru">Dava türü</label>' +
             '<select id="f-davaTuru" data-field="davaTuru">' + davaOpts + '</select></div>' +
           '<div class="field f-2"><label for="f-usul">Yargılama usulü</label>' +
@@ -547,6 +988,12 @@
             '<input type="checkbox" id="f-adliTatil" data-field="adliTatil"' + (e.adliTatil !== false ? ' checked' : '') + '><span>Adli tatil uygulanır</span></label></div>' +
           '<div class="field f-3 check-field"><label class="check-label">' +
             '<input type="checkbox" id="f-yapildi" data-field="yapildi"' + (e.yapildi ? ' checked' : '') + '><span>Ön inceleme yapıldı</span></label></div>' +
+          '<div class="field f-3 check-field"><label class="check-label">' +
+            '<input type="checkbox" id="f-bekletici" data-field="bekletici"' + (e.bekletici ? ' checked' : '') + '><span>Bekletici mesele (HMK m.165)</span></label>' +
+            editFlagDetailHtml('bekletici', e) + '</div>' +
+          '<div class="field f-3 check-field"><label class="check-label">' +
+            '<input type="checkbox" id="f-yurtdisi" data-field="yurtdisi"' + (e.yurtdisi ? ' checked' : '') + '><span>Yurtdışı tebligat</span></label>' +
+            editFlagDetailHtml('yurtdisi', e) + '</div>' +
         '</div>' +
         '<div class="section-title">Dava satırları</div>' +
         (e.usul === 'basit' ? '<div class="help simple-note">Basit yargılamada 2. ve 3. adımlar uygulanmaz; bu adımlar kilitlidir.</div>' : '') +
@@ -602,6 +1049,15 @@
       davaTuru: 'diger',
       usul: 'yazili',
       adliTatil: true,
+      bekletici: false,
+      bekleticiMahkeme: '',
+      bekleticiEsas: '',
+      bekleticiSonSoru: '',
+      yurtdisi: false,
+      yurtdisiUlke: '',
+      yurtdisiKonsolosluk: '',
+      yurtdisiBaslangic: '',
+      yurtdisiSonSoru: '',
       rows: [Core.blankRow('Asıl dava')]
     };
     render();
@@ -646,6 +1102,8 @@
     var usul = field('usul');
     var adliTatil = field('adliTatil');
     var yapildi = field('yapildi');
+    var bekletici = field('bekletici');
+    var yurtdisi = field('yurtdisi');
     if (yil) e.yil = yil.value;
     if (esas) e.esas = esas.value;
     if (onInc) e.onInc = onInc.value;
@@ -660,6 +1118,8 @@
     if (usul) e.usul = usul.value === 'basit' ? 'basit' : 'yazili';
     if (adliTatil) e.adliTatil = !!adliTatil.checked;
     if (yapildi) e.yapildi = !!yapildi.checked;
+    if (bekletici) e.bekletici = !!bekletici.checked;
+    if (yurtdisi) e.yurtdisi = !!yurtdisi.checked;
     e.rows.forEach(function (row, i) {
       if (row.tur === 'Birleşen dava') {
         ['ad', 'davaci', 'davali'].forEach(function (f) {
@@ -742,6 +1202,10 @@
   function addEditRow(kind) {
     pullEditForm();
     var e = state.edit;
+    if (e.rows.length >= Core.LIMITS.MAX_ROWS_PER_CASE) {
+      toast('Bir dosyada en fazla ' + Core.LIMITS.MAX_ROWS_PER_CASE + ' dava satırı olabilir.', 'warn');
+      return;
+    }
     if (kind === 'karsi') {
       if (e.rows.some(function (r) { return r.tur === 'Karşı dava'; })) {
         toast('Her dosyada en fazla bir karşı dava satırı olabilir.', 'warn');
@@ -819,6 +1283,7 @@
     var id = state.edit.id;
     var label = state.edit.yil + '/' + state.edit.esas;
     state.data.cases = state.data.cases.filter(function (c) { return c.id !== id; });
+    clearSelectionState();
     persist();
     closeModal();
     render();
@@ -866,23 +1331,66 @@
     focusEl('#dropzone');
   }
 
+  function rejectImport(message) {
+    var msg = message || 'Dosya okunamadı.';
+    state.importCtx = null;
+    state.importError = msg;
+    if (state.modal === 'import') {
+      renderModal();
+      var body = document.querySelector('#modalRoot .modal-body');
+      if (body) body.scrollTop = 0;
+    }
+    toast(msg, 'err');
+  }
+
   function handleImportFile(file) {
     if (!file) return;
     state.importError = '';
     var ext = (String(file.name).split('.').pop() || '').toLowerCase();
+    if (['csv', 'xlsx', 'xls'].indexOf(ext) === -1) {
+      rejectImport('Desteklenmeyen dosya türü. Yalnızca .csv, .xlsx ve .xls dosyaları içe aktarılabilir.');
+      return;
+    }
+    if (Number(file.size) > Import.LIMITS.MAX_FILE_BYTES) {
+      rejectImport('Dosya çok büyük (en fazla 5 MB).');
+      return;
+    }
     readFileBuffer(file).then(function (buf) {
       if (state.modal !== 'import') return;
+      if (!buf || buf.byteLength > Import.LIMITS.MAX_FILE_BYTES) throw new Error('Dosya çok büyük (en fazla 5 MB).');
       var sheets = [];
       if (ext === 'xlsx' || ext === 'xls') {
         if (!global.XLSX) throw new Error('Excel dosyasını okumak için gereken kütüphane yüklenemedi. CSV olarak deneyin.');
-        var wb = global.XLSX.read(new Uint8Array(buf), { type: 'array' });
+        var wb = global.XLSX.read(new Uint8Array(buf), { type: 'array', sheetRows: Import.LIMITS.MAX_MATRIX_ROWS });
+        var sheetErrors = [];
         (wb.SheetNames || []).forEach(function (nm) {
-          var ws = wb.Sheets[nm];
-          if (!ws) return;
-          var matrix = global.XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '', blankrows: false });
-          sheets.push({ name: nm, matrix: matrix });
+          try {
+            var ws = wb.Sheets[nm];
+            if (!ws) return;
+            if (ws['!fullref']) {
+              throw new Error('en fazla ' + Import.LIMITS.MAX_MATRIX_ROWS + ' satır destekleniyor');
+            }
+            var matrix = [];
+            if (ws['!ref']) {
+              var range = global.XLSX.utils.decode_range(ws['!ref']);
+              var rowCount = range.e.r - range.s.r + 1;
+              var colCount = range.e.c - range.s.c + 1;
+              if (rowCount > Import.LIMITS.MAX_MATRIX_ROWS) {
+                throw new Error('en fazla ' + Import.LIMITS.MAX_MATRIX_ROWS + ' satır destekleniyor');
+              }
+              if (colCount > Import.LIMITS.MAX_COLUMNS) {
+                throw new Error('en fazla ' + Import.LIMITS.MAX_COLUMNS + ' sütun destekleniyor');
+              }
+              matrix = global.XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '', blankrows: false, range: range });
+            }
+            sheets.push({ name: String(nm), matrix: matrix });
+          } catch (sheetErr) {
+            sheetErrors.push(String(nm) + ': ' + (sheetErr && sheetErr.message ? sheetErr.message : 'sayfa okunamadı'));
+          }
         });
-        if (!sheets.length) throw new Error('Excel dosyasında sayfa bulunamadı.');
+        if (!sheets.length) {
+          throw new Error(sheetErrors.length ? 'Excel sayfası okunamadı (' + sheetErrors.join(' ') + ').' : 'Excel dosyasında sayfa bulunamadı.');
+        }
       } else {
         var text = decodeText(buf);
         sheets.push({ name: file.name, matrix: Import.parseDelimited(text) });
@@ -908,10 +1416,7 @@
       if (body) body.scrollTop = 0;
     }).catch(function (err) {
       if (state.modal !== 'import') return;
-      state.importCtx = null;
-      state.importError = err && err.message ? err.message : 'Dosya okunamadı.';
-      renderModal();
-      toast(state.importError, 'err');
+      rejectImport(err && err.message ? err.message : 'Dosya okunamadı.');
     });
   }
 
@@ -1001,7 +1506,7 @@
     if (!ctx) {
       body += '<div class="help">Ana dosyalar birer satırdır. Karşı davalar ve birleşen davalar aynı tabloda “Dava Türü” sütunuyla eklenir; ' +
         'karşı/birleşen satırlarında “Ana Esas” alanına bağlı oldukları dosyanın numarasını yazın (örn. 2025/123). ' +
-        'Tebliğ tarihlerini gg.aa.yyyy biçiminde girin.</div>';
+        'Tebliğ tarihlerini gg.aa.yyyy biçiminde girin. Dosya en fazla 5 MB, tablo en fazla ' + Import.LIMITS.MAX_MATRIX_ROWS + ' satır ve ' + Import.LIMITS.MAX_COLUMNS + ' sütun olabilir.</div>';
       return modalShell({
         eyebrow: 'İçe aktar',
         title: 'Dosyaları içe aktar',
@@ -1068,8 +1573,17 @@
       toast('İçe aktarılacak geçerli satır yok.', 'warn');
       return;
     }
-    var result = Import.entriesToImport(entries, state.data.cases, { updateExisting: !!ctx.updateExisting });
+    var result;
+    try {
+      result = Import.entriesToImport(entries, state.data.cases, { updateExisting: !!ctx.updateExisting });
+    } catch (err) {
+      state.importError = err && err.message ? err.message : 'İçe aktarma yapılamadı.';
+      renderModal();
+      toast(state.importError, 'err');
+      return;
+    }
     state.data.cases = result.cases;
+    clearSelectionState();
     var stats = result.stats;
     persist();
     closeModal();
@@ -1094,7 +1608,7 @@
     var a = document.createElement('a');
     a.href = url;
     a.download = filename;
-    a.style.display = 'none';
+    a.hidden = true;
     document.body.appendChild(a);
     a.click();
     setTimeout(function () {
@@ -1185,10 +1699,12 @@
         if (options.requireInteraction) opts.requireInteraction = true;
       }
       var n = new global.Notification(title, opts);
-      n.onclick = function () {
+      var onNotifyClick = function () {
         try { global.focus(); } catch (e) { /* yoksay */ }
         try { n.close(); } catch (e2) { /* yoksay */ }
       };
+      if (typeof n.addEventListener === 'function') n.addEventListener('click', onNotifyClick);
+      else n.onclick = onNotifyClick;
       return true;
     } catch (e) {
       return false;
@@ -1332,9 +1848,72 @@
     markNotified('evening', today);
   }
 
+  function reminderSignature(today) {
+    var cases = state.data && state.data.cases ? state.data.cases : [];
+    var b = Core.bekleticiReminderCases(cases, today).map(function (c) { return c.id; }).join(',');
+    var y = Core.yurtdisiReminderCases(cases, today).map(function (c) { return c.id; }).join(',');
+    return b + '|' + y;
+  }
+
+  function markReminderAsked(kind, id) {
+    var found = findCase(id);
+    if (!found) return;
+    var c = found.item;
+    if (kind === 'bekletici' && !c.bekletici) return;
+    if (kind === 'yurtdisi' && !c.yurtdisi) return;
+    var today = Core.todayISO();
+    if (kind === 'bekletici') {
+      c.bekleticiSonSoru = today;
+    } else {
+      if (!Core.isValidISO(c.yurtdisiBaslangic)) c.yurtdisiBaslangic = today;
+      c.yurtdisiSonSoru = today;
+    }
+    var normalized = Core.normalizeCase(c, c.id);
+    state.data.cases[found.index] = normalized;
+    clearSelectionState();
+    persist();
+    render();
+    lastReminderSignature = reminderSignature(today);
+    toast(normalized.yil + '/' + normalized.esas +
+      (kind === 'bekletici' ? ' için bekletici mesele soruldu olarak işaretlendi.' : ' için yurtdışı tebligat soruldu olarak işaretlendi.'), 'ok');
+  }
+
+  function checkReminderNotifications() {
+    if (!state.data) return;
+    var today = Core.todayISO();
+    var sig = reminderSignature(today);
+    if (lastReminderSignature === null) {
+      lastReminderSignature = sig;
+    } else if (sig !== lastReminderSignature && !state.modal && !isTyping(document.activeElement)) {
+      lastReminderSignature = sig;
+      render();
+    }
+    var cases = state.data.cases || [];
+    var monthKey = today.slice(0, 7) + '-01';
+    var bekletici = Core.bekleticiReminderCases(cases, today);
+    if (bekletici.length && !alreadyNotified('bekletici', monthKey)) {
+      var bMsg = 'Bekletici mesele akıbeti sorulmalı: ' + caseRefList(bekletici) + '.';
+      toast(bMsg, 'warn', 9000);
+      showDesktopNotification('Bekletici mesele – akıbet sorma zamanı', bMsg, { tag: 'teati-bekletici' });
+      markNotified('bekletici', monthKey);
+    }
+    var yurtdisi = Core.yurtdisiReminderCases(cases, today);
+    if (yurtdisi.length && !alreadyNotified('yurtdisi', monthKey)) {
+      var yMsg = 'Yurtdışı tebligat akıbeti sorulmalı (3 aylık hatırlatma): ' + caseRefList(yurtdisi) + '.';
+      toast(yMsg, 'warn', 9000);
+      showDesktopNotification('Yurtdışı tebligat – akıbet sorma zamanı', yMsg, { tag: 'teati-yurtdisi' });
+      markNotified('yurtdisi', monthKey);
+    }
+  }
+
+  function periodicNotificationCheck() {
+    checkCriticalNotification();
+    checkReminderNotifications();
+  }
+
   function startNotificationTimer() {
     if (notifyTimer) global.clearInterval(notifyTimer);
-    notifyTimer = global.setInterval(checkCriticalNotification, NOTIFY_INTERVAL_MS);
+    notifyTimer = global.setInterval(periodicNotificationCheck, NOTIFY_INTERVAL_MS);
   }
 
   function formatTimestamp(iso) {
@@ -1359,6 +1938,13 @@
   function handleRestoreFile(file) {
     if (!file) return;
     state.restoreError = '';
+    if (Number(file.size) > Store.LIMITS.MAX_BACKUP_BYTES) {
+      state.pendingRestore = null;
+      state.restoreError = 'Yedek dosyası çok büyük (en fazla 5 MB).';
+      if (state.modal === 'export') renderModal();
+      toast(state.restoreError, 'err');
+      return;
+    }
     var reader = typeof file.text === 'function'
       ? file.text()
       : new Promise(function (resolve, reject) {
@@ -1392,6 +1978,7 @@
     if (!p) return;
     state.data.cases = p.cases || [];
     if (p.settings) state.data.settings = Store.normalizeSettings(p.settings);
+    clearSelectionState();
     persist();
     var count = state.data.cases.length;
     closeModal();
@@ -1409,6 +1996,7 @@
     state.resetArmed = false;
     state.pendingRestore = null;
     state.restoreError = '';
+    clearSelectionState();
     persist();
     closeModal();
     state.view = 'all';
@@ -1423,7 +2011,7 @@
     var body = '<div class="modal-body">' +
       '<div class="section">' +
         '<div class="section-title">Dosyaları dışa aktar</div>' +
-        '<div class="section-text">' + cases.length + ' dosya (17 sütun) seçtiğiniz biçimde indirilir; aynı dosyaları daha sonra içe aktarabilirsiniz.</div>' +
+        '<div class="section-text">' + cases.length + ' dosya (26 sütun) seçtiğiniz biçimde indirilir; aynı dosyaları daha sonra içe aktarabilirsiniz.</div>' +
         '<div class="export-grid">' +
           '<button type="button" class="export-card" data-act="export-xlsx">' +
             '<span class="export-icon xlsx">' + ICONS.download + '</span>' +
@@ -1454,7 +2042,7 @@
       '</div>';
     } else {
       body += '<div class="section-text">Daha önce indirdiğiniz JSON yedek dosyasını seçerek dosyaları ve ayarları geri yükleyin.</div>' +
-        (state.restoreError ? '<div class="form-errors" role="alert" style="margin-bottom:10px">' + esc(state.restoreError) + '</div>' : '') +
+        (state.restoreError ? '<div class="form-errors spaced" role="alert">' + esc(state.restoreError) + '</div>' : '') +
         '<input type="file" id="restoreFile" accept=".json,application/json" hidden>' +
         '<button type="button" class="btn ghost sm" data-act="pick-restore">Yedek dosyası seç</button>';
     }
@@ -1557,11 +2145,11 @@
       '</div>' +
       '<div class="section">' +
         '<div class="section-title">Kurum bilgileri</div>' +
-        '<div class="form-grid" style="margin-bottom:0">' +
+        '<div class="form-grid flush">' +
           '<div class="field f-6"><label for="s-org">' + esc(info.orgLabel) + '</label>' +
-            '<input type="text" id="s-org" data-setting="kurumAdi" value="' + esc(d.kurumAdi || '') + '" placeholder="' + esc(info.orgPlaceholder) + '" autocomplete="organization"></div>' +
+            '<input type="text" id="s-org" data-setting="kurumAdi" maxlength="' + Store.LIMITS.MAX_ORG + '" value="' + esc(d.kurumAdi || '') + '" placeholder="' + esc(info.orgPlaceholder) + '" autocomplete="organization"></div>' +
           '<div class="field f-6"><label for="s-user">' + esc(info.userLabel) + '</label>' +
-            '<input type="text" id="s-user" data-setting="kullaniciAdi" value="' + esc(d.kullaniciAdi || '') + '" placeholder="' + esc(info.userPlaceholder) + '" autocomplete="name"></div>' +
+            '<input type="text" id="s-user" data-setting="kullaniciAdi" maxlength="' + Store.LIMITS.MAX_USER + '" value="' + esc(d.kullaniciAdi || '') + '" placeholder="' + esc(info.userPlaceholder) + '" autocomplete="name"></div>' +
         '</div>' +
       '</div>' +
       '<div class="section">' +
@@ -1590,7 +2178,7 @@
       '</div>' +
       '<div class="section">' +
         '<div class="section-title">Hakkında</div>' +
-        '<div class="meta-line">Dilekçeler Teatisi – Takip Paneli · sürüm 1.2.0<br>Yazar: <a href="https://github.com/hasmetdurak" target="_blank" rel="noopener noreferrer">hasmetdurak</a></div>' +
+        '<div class="meta-line">Dilekçeler Teatisi – Takip Paneli · sürüm 1.3.0<br>Yazar: <a href="https://github.com/hasmetdurak" target="_blank" rel="noopener noreferrer">hasmetdurak</a></div>' +
       '</div>' +
     '</div>';
     return modalShell({
@@ -1616,6 +2204,7 @@
   function onClick(ev) {
     var t = ev.target;
     if (!t || typeof t.closest !== 'function') return;
+    if (t.closest('.select-cell') || t.closest('.col-select')) return;
     var dayEl = t.closest('[data-day]');
     if (dayEl) {
       selectDay(dayEl.getAttribute('data-day'));
@@ -1639,8 +2228,26 @@
       case 'backdrop':
         if (t === actEl) closeModal();
         break;
+      case 'sub-backdrop':
+        if (t === actEl) cancelSubModal();
+        break;
+      case 'sub-cancel':
+        cancelSubModal();
+        break;
       case 'close-modal':
         closeModal();
+        break;
+      case 'edit-bekletici':
+        openSubFromEdit('bekletici');
+        break;
+      case 'edit-yurtdisi':
+        openSubFromEdit('yurtdisi');
+        break;
+      case 'bekletici-asked':
+        markReminderAsked('bekletici', actEl.getAttribute('data-id'));
+        break;
+      case 'yurtdisi-asked':
+        markReminderAsked('yurtdisi', actEl.getAttribute('data-id'));
         break;
       case 'nav':
         setView(actEl.getAttribute('data-view'));
@@ -1668,12 +2275,19 @@
         cycleTheme();
         break;
       case 'clear-search':
+        clearSelectionState();
         state.query = '';
         (function () {
           var si = document.getElementById('searchInput');
           if (si) { si.value = ''; si.focus(); }
         })();
         updateList();
+        break;
+      case 'clear-selection':
+        clearSelection();
+        break;
+      case 'bulk-delete':
+        bulkDelete();
         break;
       case 'cal-prev':
         shiftMonth(-1);
@@ -1774,7 +2388,8 @@
     var t = ev.target;
     if (!t) return;
     if (t.id === 'searchInput') {
-      state.query = t.value || '';
+      clearSelectionState();
+      state.query = String(t.value || '').slice(0, Core.LIMITS.MAX_QUERY_LENGTH);
       updateList();
       return;
     }
@@ -1786,6 +2401,14 @@
   function onChange(ev) {
     var t = ev.target;
     if (!t || !t.getAttribute) return;
+    if (t.id === 'selectAllRows') {
+      selectAllVisible(!!t.checked);
+      return;
+    }
+    if (t.hasAttribute('data-select-case')) {
+      toggleSelect(t.getAttribute('data-select-case'), !!t.checked);
+      return;
+    }
     if (t.id === 'importFile') {
       var f = t.files && t.files[0];
       t.value = '';
@@ -1812,6 +2435,10 @@
     }
     if (state.modal !== 'edit' || !state.edit) return;
     var fieldName = t.getAttribute('data-field');
+    if (fieldName === 'bekletici' || fieldName === 'yurtdisi') {
+      handleEditFlagToggle(fieldName, !!t.checked);
+      return;
+    }
     if (fieldName === 'davaTuru' || fieldName === 'usul' || fieldName === 'adliTatil') {
       pullEditForm();
       if (fieldName === 'davaTuru') {
@@ -1850,6 +2477,11 @@
   }
 
   function onSubmit(ev) {
+    if (ev.target && ev.target.id === 'subForm') {
+      ev.preventDefault();
+      saveSubModal();
+      return;
+    }
     if (ev.target && ev.target.id === 'editForm') {
       ev.preventDefault();
       saveCase();
@@ -1859,6 +2491,11 @@
   function onKeydown(ev) {
     var t = ev.target;
     if (ev.key === 'Escape') {
+      if (state.subModal) {
+        ev.preventDefault();
+        cancelSubModal();
+        return;
+      }
       if (state.modal) {
         ev.preventDefault();
         closeModal();
@@ -1953,6 +2590,7 @@
     if (!state.storageOk) toast('Tarayıcı depolaması kullanılamıyor; değişiklikler kalıcı kaydedilemeyebilir.', 'warn');
     checkMorningNotification();
     checkCriticalNotification();
+    checkReminderNotifications();
     startNotificationTimer();
   }
 

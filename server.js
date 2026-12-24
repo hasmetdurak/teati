@@ -6,20 +6,17 @@ const path = require('path');
 const { spawn } = require('child_process');
 
 const ROOT = __dirname;
+const ROOT_REAL = fs.realpathSync(ROOT);
 const HOST = '127.0.0.1';
 const DEFAULT_PORT = 4173;
 const MAX_PORT_TRIES = 20;
+const MAX_URL_LENGTH = 2048;
 const NO_OPEN = process.argv.includes('--no-open') || process.env.TEATI_NO_OPEN === '1';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
-  '.htm': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.txt': 'text/plain; charset=utf-8',
-  '.csv': 'text/csv; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -28,38 +25,117 @@ const MIME = {
   '.ico': 'image/x-icon',
   '.webp': 'image/webp',
   '.woff': 'font/woff',
-  '.woff2': 'font/woff2',
-  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  '.woff2': 'font/woff2'
 };
+
+const PUBLIC_EXT = Object.create(null);
+PUBLIC_EXT.css = new Set(['.css']);
+PUBLIC_EXT.js = new Set(['.js']);
+PUBLIC_EXT.vendor = new Set(['.js']);
+PUBLIC_EXT.assets = new Set(['.svg', '.png', '.jpg', '.jpeg', '.gif', '.ico', '.webp', '.woff', '.woff2']);
+
+const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; media-src 'none'";
+
+const SECURITY_HEADERS = {
+  'Content-Security-Policy': CSP,
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+  'Permissions-Policy': 'accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()',
+  'Cache-Control': 'no-store'
+};
+
+function securityHeaders(extra) {
+  return Object.assign({}, SECURITY_HEADERS, extra || {});
+}
 
 function contentType(filePath) {
   return MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
 }
 
 function resolveFile(rawUrl) {
+  if (typeof rawUrl !== 'string') return { error: 400 };
   let pathname;
   try {
-    pathname = decodeURIComponent(String(rawUrl || '/').split('?')[0].split('#')[0]);
+    pathname = decodeURIComponent(rawUrl.split('?')[0].split('#')[0]);
   } catch (e) {
-    return null;
+    return { error: 400 };
   }
   if (!pathname || pathname === '/') pathname = '/index.html';
-  const segments = pathname.split(/[\\/]+/);
-  if (segments.some((seg) => seg === '..' || seg.indexOf('\0') !== -1)) return null;
-  const rel = segments.filter((seg) => seg && seg !== '.').join(path.sep);
-  const full = path.join(ROOT, rel);
-  if (full !== ROOT && !full.startsWith(ROOT + path.sep)) return null;
-  return full;
+  if (pathname[0] !== '/' || pathname.indexOf('\\') !== -1 || pathname.indexOf('\0') !== -1 || pathname.indexOf('//') !== -1) {
+    return { error: 400 };
+  }
+  if (pathname.length > MAX_URL_LENGTH) return { error: 414 };
+  if (pathname.endsWith('/')) return { error: 404 };
+  const segments = pathname.slice(1).split('/');
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..') return { error: 400 };
+  }
+  if (segments.some((seg) => seg[0] === '.')) return { error: 404 };
+  if (segments.length === 1) {
+    if (segments[0] !== 'index.html') return { error: 404 };
+  } else {
+    if (segments.length !== 2) return { error: 404 };
+    const allowed = PUBLIC_EXT[segments[0]];
+    if (!allowed) return { error: 404 };
+    if (!allowed.has(path.extname(segments[1]).toLowerCase())) return { error: 404 };
+  }
+  const full = path.join(ROOT, ...segments);
+  if (full !== ROOT && !full.startsWith(ROOT + path.sep)) return { error: 400 };
+  return { file: full };
+}
+
+function isInsideRoot(realPath) {
+  const a = process.platform === 'win32' ? ROOT_REAL.toLowerCase() : ROOT_REAL;
+  const b = process.platform === 'win32' ? String(realPath).toLowerCase() : String(realPath);
+  return b.startsWith(a + path.sep);
+}
+
+function hostAllowed(hostHeader, localPort) {
+  if (typeof hostHeader !== 'string') return false;
+  const h = hostHeader.trim().toLowerCase();
+  if (!h || h.indexOf(',') !== -1) return false;
+  let name = '';
+  let port = null;
+  if (h[0] === '[') {
+    const end = h.indexOf(']');
+    if (end === -1) return false;
+    name = h.slice(0, end + 1);
+    const rest = h.slice(end + 1);
+    if (rest) {
+      const m = /^:(\d{1,5})$/.exec(rest);
+      if (!m) return false;
+      port = Number(m[1]);
+    }
+  } else {
+    const m = /^([^:]+)(?::(\d{1,5}))?$/.exec(h);
+    if (!m) return false;
+    name = m[1];
+    if (m[2] !== undefined) port = Number(m[2]);
+  }
+  if (name !== 'localhost' && name !== '127.0.0.1' && name !== '[::1]') return false;
+  if (port !== null) {
+    if (port < 1 || port > 65535) return false;
+    if (localPort != null && port !== Number(localPort)) return false;
+  } else if (localPort != null && Number(localPort) !== 80) {
+    return false;
+  }
+  return true;
 }
 
 function sendText(res, status, text, extraHeaders) {
   const body = Buffer.from(text, 'utf8');
-  res.writeHead(status, Object.assign({
+  res.writeHead(status, securityHeaders(Object.assign({
     'Content-Type': 'text/plain; charset=utf-8',
-    'Content-Length': body.length,
-    'Cache-Control': 'no-store'
-  }, extraHeaders || {}));
+    'Content-Length': body.length
+  }, extraHeaders || {})));
   res.end(body);
+}
+
+function notFound(res) {
+  sendText(res, 404, 'Sayfa bulunamadı.');
 }
 
 function handleRequest(req, res) {
@@ -67,42 +143,44 @@ function handleRequest(req, res) {
     sendText(res, 405, 'Yalnızca GET ve HEAD istekleri destekleniyor.', { Allow: 'GET, HEAD' });
     return;
   }
-  const filePath = resolveFile(req.url);
-  if (!filePath) {
-    sendText(res, 400, 'Geçersiz adres.');
+  const rawUrl = typeof req.url === 'string' ? req.url : '';
+  if (rawUrl.length > MAX_URL_LENGTH) {
+    sendText(res, 414, 'Adres çok uzun.');
     return;
   }
-  fs.stat(filePath, (err, stat) => {
-    if (err || !stat) {
-      sendText(res, 404, 'Sayfa bulunamadı: ' + req.url);
+  const localPort = req.socket && req.socket.localPort;
+  if (!hostAllowed(req.headers && req.headers.host, localPort)) {
+    sendText(res, 403, 'Bu adresten erişim izinli değil.');
+    return;
+  }
+  const resolved = resolveFile(rawUrl || '/');
+  if (!resolved || resolved.error) {
+    const code = resolved && resolved.error ? resolved.error : 400;
+    if (code === 404) notFound(res);
+    else if (code === 414) sendText(res, 414, 'Adres çok uzun.');
+    else sendText(res, 400, 'Geçersiz adres.');
+    return;
+  }
+  fs.realpath(resolved.file, (rpErr, real) => {
+    if (rpErr || !isInsideRoot(real)) {
+      notFound(res);
       return;
     }
-    let target = filePath;
-    if (stat.isDirectory()) {
-      target = path.join(filePath, 'index.html');
-      try {
-        if (!fs.statSync(target).isFile()) throw new Error('not a file');
-      } catch (e) {
-        sendText(res, 404, 'Sayfa bulunamadı: ' + req.url);
+    fs.stat(real, (err, stat) => {
+      if (err || !stat || !stat.isFile()) {
+        notFound(res);
         return;
       }
-    }
-    fs.stat(target, (err2, stat2) => {
-      if (err2 || !stat2 || !stat2.isFile()) {
-        sendText(res, 404, 'Sayfa bulunamadı: ' + req.url);
-        return;
-      }
-      const headers = {
-        'Content-Type': contentType(target),
-        'Content-Length': stat2.size,
-        'Cache-Control': 'no-store'
-      };
+      const headers = securityHeaders({
+        'Content-Type': contentType(real),
+        'Content-Length': stat.size
+      });
       res.writeHead(200, headers);
       if (req.method === 'HEAD') {
         res.end();
         return;
       }
-      const stream = fs.createReadStream(target);
+      const stream = fs.createReadStream(real);
       stream.on('error', () => {
         if (!res.headersSent) sendText(res, 500, 'Dosya okunamadı.');
         else res.destroy();
@@ -139,6 +217,10 @@ function initialPort() {
 
 function startServer(port, remaining) {
   const server = http.createServer(handleRequest);
+  server.maxHeadersCount = 100;
+  server.headersTimeout = 10000;
+  server.requestTimeout = 15000;
+  server.keepAliveTimeout = 5000;
   server.on('error', (err) => {
     if (err && err.code === 'EADDRINUSE' && remaining > 0) {
       startServer(port + 1, remaining - 1);
@@ -160,4 +242,15 @@ function startServer(port, remaining) {
   return server;
 }
 
-startServer(initialPort(), MAX_PORT_TRIES);
+if (require.main === module) startServer(initialPort(), MAX_PORT_TRIES);
+
+module.exports = {
+  ROOT,
+  HOST,
+  SECURITY_HEADERS,
+  resolveFile,
+  hostAllowed,
+  handleRequest,
+  initialPort,
+  startServer
+};

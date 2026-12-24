@@ -10,7 +10,8 @@
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
+      .replace(/'/g, '&#39;')
+      .replace(/`/g, '&#96;');
   }
 
   function davaLabel(tur) {
@@ -73,14 +74,20 @@
     return '<td rowspan="' + rowCount + '" class="oi-cell oi-' + info.status + '">' + html + '</td>';
   }
 
-  function renderTable(cases, todayInput) {
+  function renderTable(cases, todayInput, opts) {
     var today = Core.isValidISO(todayInput) ? todayInput : Core.todayISO();
-    var list = cases || [];
+    var o = opts || {};
+    var selectable = !!o.selectable;
+    var selected = o.selected && typeof o.selected === 'object' ? o.selected : {};
+    var isChosen = function (c) { return Core.hasOwn(selected, c.id) && !!selected[c.id]; };
+    var list = (cases || []).filter(function (c) { return c && typeof c === 'object'; });
     if (!list.length) {
       return '<div class="empty"><b>Bu görünümde dosya yok.</b><small>Aramayı temizleyebilir veya yeni dosya ekleyebilirsiniz.</small></div>';
     }
+    var selectedVisible = selectable ? list.filter(isChosen).length : 0;
     var head = '<div class="tw"><table class="cases-table">' +
       '<thead><tr>' +
+      (selectable ? '<th class="col-select"><label class="select-hit" title="Görünen tüm dosyaları seç"><input type="checkbox" id="selectAllRows" aria-label="Görünen tüm dosyaları seç"' + (selectedVisible === list.length ? ' checked' : '') + '></label></th>' : '') +
       '<th class="col-no">Esas no</th>' +
       '<th class="col-dava">Dava</th>' +
       '<th>Cevap dilekçesi<small>tebliğ tarihi</small></th>' +
@@ -91,8 +98,12 @@
     var body = list.map(function (c) {
       var info = Core.statusInfo(c, today);
       var legal = Core.legalOptions(c);
-      var rows = c.rows && c.rows.length ? c.rows : [Core.blankRow('Asıl dava')];
+      var rows = (c.rows && c.rows.length ? c.rows : [Core.blankRow('Asıl dava')]).filter(function (r) {
+        return r && typeof r === 'object';
+      });
+      if (!rows.length) rows = [Core.blankRow('Asıl dava')];
       var karsi = Core.partyRoles(c).hasKarsi;
+      var isSelected = selectable && isChosen(c);
       var rowsHtml = rows.map(function (r, i) {
         var davaHtml = '';
         if (i === 0) {
@@ -113,23 +124,43 @@
         }
         var noCell = '';
         if (i === 0) {
+          var caseTags = '';
+          if (c.bekletici) {
+            caseTags += '<span class="case-tag bekletici" title="HMK m.165 – Bekletici mesele">Bekletici: ' +
+              esc(c.bekleticiMahkeme || '—') + (c.bekleticiEsas ? ' · ' + esc(c.bekleticiEsas) : '') + '</span>';
+          }
+          if (c.yurtdisi) {
+            caseTags += '<span class="case-tag yurtdisi" title="Yurtdışı tebligat">Yurtdışı: ' +
+              esc(c.yurtdisiUlke || '—') + (c.yurtdisiKonsolosluk ? ' · ' + esc(c.yurtdisiKonsolosluk) : '') + '</span>';
+          }
           noCell = '<td rowspan="' + rows.length + '" class="no-cell st-' + info.status + '">' +
             '<div class="case-title">' + esc(c.yil) + '/' + esc(c.esas) + '</div>' +
             '<div class="case-parties">' + esc(c.davaci) + ' – ' + esc(c.davali) + '</div>' +
             (c.konu ? '<div class="case-konu">' + esc(c.konu) + '</div>' : '') +
+            (caseTags ? '<div class="case-tags">' + caseTags + '</div>' : '') +
             '</td>';
         }
-        var stepsHtml = r.adimlar.map(function (st, j) {
-          return stepCellHtml(st, Core.STEPS[j], today, legal);
+        var selectCell = '';
+        if (i === 0 && selectable) {
+          selectCell = '<td rowspan="' + rows.length + '" class="select-cell">' +
+            '<label class="select-hit" title="Dosyayı seç">' +
+              '<input type="checkbox" class="row-check" data-select-case="' + esc(c.id) + '"' + (isSelected ? ' checked' : '') + ' aria-label="' + esc(c.yil + '/' + c.esas + ' dosyasını seç') + '">' +
+            '</label>' +
+          '</td>';
+        }
+        var stepsForRow = Array.isArray(r.adimlar) ? r.adimlar : Core.blankSteps();
+        var stepsHtml = Core.STEPS.map(function (_, j) {
+          return stepCellHtml(stepsForRow[j], Core.STEPS[j], today, legal);
         }).join('');
         return '<tr class="case-row' + (i === 0 ? ' first' : ' sub') + ' st-' + info.status + '" data-open="' + esc(c.id) + '" tabindex="0" aria-label="' + esc(c.yil + '/' + c.esas + ' dosyasını düzenle') + '">' +
+          selectCell +
           noCell +
           '<td class="dava-cell">' + davaHtml + '</td>' +
           stepsHtml +
           (i === 0 ? oiCellHtml(c, info, rows.length) : '') +
           '</tr>';
       }).join('');
-      return '<tbody class="case-group">' + rowsHtml + '</tbody>';
+      return '<tbody class="case-group' + (isSelected ? ' selected' : '') + '">' + rowsHtml + '</tbody>';
     }).join('');
     return head + body + '</table></div>';
   }
@@ -147,7 +178,7 @@
       items.map(function (it) {
         return '<span><i class="lg-dot ' + it[0] + '"></i>' + it[1] + '</span>';
       }).join('') +
-      '<span class="lg-hint">Satıra tıklayarak düzenleyin</span></div>';
+      '<span class="lg-hint">Satıra tıklayarak düzenleyin; soldan seçerek silin</span></div>';
   }
 
   function dayBadgeClass(cases, today) {
@@ -164,12 +195,17 @@
   function renderCalendar(cases, opts) {
     var o = opts || {};
     var today = Core.isValidISO(o.today) ? o.today : Core.todayISO();
-    var year = Number(o.year);
-    var month = Number(o.month);
-    var selected = o.selected || '';
-    var by = {};
+    var year = Math.trunc(Number(o.year));
+    var month = Math.trunc(Number(o.month));
+    if (!isFinite(year) || !isFinite(month) || year < Core.LIMITS.MIN_YEAR || year > Core.LIMITS.MAX_YEAR || month < 0 || month > 11) {
+      var base = Core.parseISO(today) || new Date();
+      year = base.getFullYear();
+      month = base.getMonth();
+    }
+    var selected = Core.isValidISO(o.selected) ? o.selected : '';
+    var by = Object.create(null);
     (cases || []).forEach(function (c) {
-      if (!c.onInc) return;
+      if (!c || !Core.isValidISO(c.onInc)) return;
       if (!by[c.onInc]) by[c.onInc] = [];
       by[c.onInc].push(c);
     });
@@ -189,7 +225,7 @@
       if (iso === today) classes += ' today';
       if (iso === selected) classes += ' selected';
       if (dayCases.length) classes += ' has-items';
-      h += '<button type="button" class="' + classes + '" data-day="' + iso + '" aria-label="' + Core.formatDate(iso) + (dayCases.length ? ', ' + dayCases.length + ' ön inceleme' : '') + '" aria-pressed="' + (iso === selected ? 'true' : 'false') + '">' +
+      h += '<button type="button" class="' + classes + '" data-day="' + esc(iso) + '" aria-label="' + esc(Core.formatDate(iso)) + (dayCases.length ? ', ' + dayCases.length + ' ön inceleme' : '') + '" aria-pressed="' + (iso === selected ? 'true' : 'false') + '">' +
         '<span class="cal-daynum">' + d + '</span>' +
         (dayCases.length ? '<span class="day-badge ' + dayBadgeClass(dayCases, today) + '">' + dayCases.length + '</span>' : '') +
         '</button>';

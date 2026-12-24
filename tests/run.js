@@ -137,11 +137,22 @@ test('şablon CSV: ayrıştırma ve içe aktarma', () => {
   assert.ok(c301, '301 esaslı dosya yok');
   assert.strictEqual(c301.rows.length, 2);
   assert.strictEqual(c301.rows[1].tur, 'Karşı dava');
+  assert.strictEqual(c301.bekletici, true);
+  assert.strictEqual(c301.bekleticiMahkeme, 'İstanbul 3. Asliye Hukuk Mahkemesi');
+  assert.strictEqual(c301.bekleticiEsas, '2025/812');
+  assert.strictEqual(c301.bekleticiSonSoru, TODAY.slice(0, 4) + '-01-05');
+  assert.strictEqual(c301.yurtdisi, false);
   const c302 = res.cases.find((c) => c.esas === 302);
   assert.ok(c302, '302 esaslı dosya yok');
   assert.strictEqual(c302.rows.length, 2);
   assert.strictEqual(c302.rows[1].tur, 'Birleşen dava');
   assert.strictEqual(c302.rows[1].ad, TODAY.slice(0, 4) + '/410');
+  assert.strictEqual(c302.bekletici, false);
+  assert.strictEqual(c302.yurtdisi, true);
+  assert.strictEqual(c302.yurtdisiUlke, 'Almanya');
+  assert.strictEqual(c302.yurtdisiKonsolosluk, 'Münih Başkonsolosluğu');
+  assert.strictEqual(c302.yurtdisiBaslangic, TODAY.slice(0, 4) + '-02-10');
+  assert.strictEqual(c302.yurtdisiSonSoru, '');
 });
 
 test('içe aktarma: mevcut dosyaları atla / güncelle', () => {
@@ -205,8 +216,8 @@ test('XLSX yazma/okuma hattı ve ayrıştırma', () => {
   assert.ok(XLSX && XLSX.utils && XLSX.write && XLSX.read, 'XLSX kütüphanesi yüklenemedi');
   const cases = Mock.generate(TODAY);
   const rows = Import.casesToRows(cases);
-  assert.strictEqual(rows[0].length, 17);
-  assert.strictEqual(Import.EXPORT_HEADERS.length, 17);
+  assert.strictEqual(rows[0].length, 26);
+  assert.strictEqual(Import.EXPORT_HEADERS.length, 26);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), 'Dosyalar');
   const out = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
@@ -224,6 +235,76 @@ test('XLSX yazma/okuma hattı ve ayrıştırma', () => {
   res.cases.forEach((c) => assert.deepStrictEqual(Core.validateCase(c), []));
 });
 
+test('bekletici mesele ve yurtdışı tebligat: kurallar, filtre ve aktarım', () => {
+  const c1 = makeCase('b1', 501);
+  c1.bekletici = true;
+  c1.bekleticiMahkeme = 'Ankara 2. Asliye Hukuk Mahkemesi';
+  c1.bekleticiEsas = '2026/88';
+  c1.bekleticiSonSoru = '2026-05-20';
+  const b1 = Core.normalizeCase(c1, 'b1');
+  const c2 = makeCase('y1', 502);
+  c2.yurtdisi = true;
+  c2.yurtdisiUlke = 'Almanya';
+  c2.yurtdisiKonsolosluk = 'Münih Başkonsolosluğu';
+  c2.yurtdisiBaslangic = '2026-01-31';
+  const y1 = Core.normalizeCase(c2, 'y1');
+  const plain = makeCase('p1', 503);
+  const list = [b1, y1, plain];
+
+  assert.strictEqual(Core.addMonths('2026-01-31', 1), '2026-02-28');
+  assert.strictEqual(Core.firstOfMonth('2026-06-15'), '2026-06-01');
+  assert.strictEqual(Core.isBekleticiDue(b1, '2026-05-31'), false);
+  assert.strictEqual(Core.isBekleticiDue(b1, '2026-06-01'), true);
+  assert.strictEqual(Core.isBekleticiDue(b1, '2026-06-15'), true);
+  assert.strictEqual(Core.yurtdisiNextDue(y1), '2026-04-30');
+  assert.strictEqual(Core.isYurtdisiDue(y1, '2026-04-29'), false);
+  assert.strictEqual(Core.isYurtdisiDue(y1, '2026-04-30'), true);
+  assert.deepStrictEqual(Core.bekleticiReminderCases(list, '2026-06-01').map((c) => c.id), ['b1']);
+  assert.deepStrictEqual(Core.yurtdisiReminderCases(list, '2026-04-30').map((c) => c.id), ['y1']);
+  assert.deepStrictEqual(Core.filterCases(list, 'bekletici', '', '2026-06-01').map((c) => c.id), ['b1']);
+  assert.deepStrictEqual(Core.filterCases(list, 'yurtdisi', '', '2026-06-01').map((c) => c.id), ['y1']);
+  const counts = Core.caseCounts(list, '2026-06-01');
+  assert.strictEqual(counts.bekletici, 1);
+  assert.strictEqual(counts.yurtdisi, 1);
+
+  const invalid = JSON.parse(JSON.stringify(makeCase('bad', 504)));
+  invalid.bekletici = true;
+  invalid.yurtdisi = true;
+  const errs = Core.validateCase(Core.normalizeCase(invalid, 'bad'));
+  assert.ok(errs.some((m) => m.includes('mahkeme adı gerekli')));
+  assert.ok(errs.some((m) => m.includes('ülke gerekli')));
+  assert.ok(errs.some((m) => m.includes('konsolosluk gerekli')));
+  const cleared = Core.normalizeCase(Object.assign({}, b1, { bekletici: false }), 'b1');
+  assert.strictEqual(cleared.bekleticiMahkeme, '');
+  assert.strictEqual(cleared.bekleticiEsas, '');
+
+  const html = UI.renderTable(list, '2026-06-01');
+  assert.ok(html.includes('case-tag bekletici'));
+  assert.ok(html.includes('case-tag yurtdisi'));
+
+  const rows = Import.casesToRows(list);
+  rows.forEach((r) => assert.strictEqual(r.length, 26));
+  const parsed = Import.parseTable(Import.parseDelimited(Import.casesToCSV(list)));
+  assert.deepStrictEqual(parsed.errors, []);
+  const imported = Import.entriesToImport(parsed.entries, [], { updateExisting: true });
+  const ib = imported.cases.find((c) => c.esas === 501);
+  const iy = imported.cases.find((c) => c.esas === 502);
+  assert.strictEqual(ib.bekletici, true);
+  assert.strictEqual(ib.bekleticiMahkeme, b1.bekleticiMahkeme);
+  assert.strictEqual(ib.bekleticiSonSoru, '2026-05-20');
+  assert.strictEqual(iy.yurtdisi, true);
+  assert.strictEqual(iy.yurtdisiUlke, 'Almanya');
+  assert.strictEqual(iy.yurtdisiBaslangic, '2026-01-31');
+
+  const oldRow = rows[1].slice(0, 17);
+  const oldParsed = Import.parseTable([[].concat(Import.EXPORT_HEADERS.slice(0, 17)), oldRow]);
+  assert.deepStrictEqual(oldParsed.errors, []);
+  const preserved = Import.entriesToImport(oldParsed.entries, [b1], { updateExisting: true });
+  const kept = preserved.cases.find((c) => c.id === 'b1');
+  assert.strictEqual(kept.bekletici, true);
+  assert.strictEqual(kept.bekleticiMahkeme, b1.bekleticiMahkeme);
+});
+
 test('UI yardımcıları: tablo, takvim, açıklama', () => {
   const cases = Mock.generate(TODAY);
   const html = UI.renderTable(cases, TODAY);
@@ -231,6 +312,14 @@ test('UI yardımcıları: tablo, takvim, açıklama', () => {
   assert.ok(html.includes('data-open='));
   const rowTotal = cases.reduce((n, c) => n + c.rows.length, 0);
   assert.strictEqual((html.match(/class="case-row/g) || []).length, rowTotal);
+  assert.ok(!html.includes('col-select'));
+  const selected = {};
+  selected[cases[0].id] = true;
+  const selectable = UI.renderTable(cases, TODAY, { selectable: true, selected });
+  assert.ok(selectable.includes('id="selectAllRows"'));
+  assert.ok(selectable.includes('data-select-case="' + cases[0].id + '"'));
+  assert.ok(selectable.includes('class="case-group selected"'));
+  assert.ok(selectable.indexOf('col-select') < selectable.indexOf('col-no'));
   const now = new Date();
   const cal = UI.renderCalendar(cases, { today: TODAY, year: now.getFullYear(), month: now.getMonth(), selected: TODAY });
   assert.ok(cal.includes('cal-grid'));

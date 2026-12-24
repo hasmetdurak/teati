@@ -9,6 +9,31 @@
   ];
   var SOON_DAYS = 14;
   var RESPONSE_DAYS = 14;
+  var YURTDISI_REMINDER_MONTHS = 3;
+  var HMK_BEKLETICI_TEXT = 'MADDE 165 – (1) Bir davada hüküm verilebilmesi, başka bir davaya, idari makamın tespitine yahut dava konusuyla ilgili bir hukuki ilişkinin mevcut olup olmadığına kısmen veya tamamen bağlı ise mahkemece o davanın sonuçlanmasına veya idari makamın kararına kadar yargılama bekletilebilir. (2) Bir davanın incelenmesi ve sonuçlandırılması başka bir davanın veya idari makamın çözümüne bağlı ise mahkeme, ilgili tarafa görevli mahkemeye veya idari makama başvurması için uygun bir süre verir. Bu süre içinde görevli mahkemeye veya idari makama başvurulmadığı takdirde, ilgili taraf bu husustaki iddiasından vazgeçmiş sayılarak esas dava hakkında karar verilir.';
+  var HMK_BEKLETICI_SUMMARY = 'Bir davada hüküm verilebilmesi başka bir davaya, idari makamın tespitine veya dava konusuyla ilgili bir hukuki ilişkinin varlığına bağlıysa mahkeme yargılamayı bekletebilir. İlgili taraf verilen süre içinde görevli mahkemeye veya idari makama başvurmazsa bu husustaki iddiasından vazgeçmiş sayılır.';
+  var LIMITS = {
+    MAX_CASES: 2000,
+    MAX_ROWS_PER_CASE: 200,
+    MAX_TOTAL_ROWS: 10000,
+    MAX_TEXT: 1000,
+    MAX_ID: 80,
+    MAX_ESAS: 9999999999,
+    MIN_YEAR: 1900,
+    MAX_YEAR: 2200,
+    MAX_QUERY_LENGTH: 200,
+    MAX_BEKLETICI_MAHKEME: 200,
+    MAX_BEKLETICI_ESAS: 80,
+    MAX_YURTDISI_ULKE: 120,
+    MAX_YURTDISI_KONSOLOSLUK: 200
+  };
+  var RESERVED_ID_SET = Object.create(null);
+  ['__proto__', 'prototype', 'constructor', 'tostring', 'valueof', 'hasownproperty',
+    'isprototypeof', 'propertyisenumerable', 'tolocalestring', '__definegetter__',
+    '__definesetter__', '__lookupgetter__', '__lookupsetter__'].forEach(function (key) {
+    RESERVED_ID_SET[key] = true;
+  });
+  var ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
 
   var STATUS_META = {
     devam: {
@@ -90,6 +115,10 @@
     return String(n).padStart(2, '0');
   }
 
+  function hasOwn(obj, key) {
+    return !!obj && Object.prototype.hasOwnProperty.call(obj, key);
+  }
+
   function parseISO(value) {
     if (typeof value !== 'string') return null;
     var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
@@ -97,7 +126,7 @@
     var y = Number(m[1]);
     var mo = Number(m[2]);
     var d = Number(m[3]);
-    if (mo < 1 || mo > 12 || d < 1) return null;
+    if (y < LIMITS.MIN_YEAR || y > LIMITS.MAX_YEAR || mo < 1 || mo > 12 || d < 1) return null;
     var days = new Date(Date.UTC(y, mo, 0)).getUTCDate();
     if (d > days) return null;
     return new Date(y, mo - 1, d);
@@ -109,6 +138,7 @@
 
   function todayISO(now) {
     var d = now instanceof Date ? now : (now ? new Date(now) : new Date());
+    if (isNaN(d.getTime())) d = new Date();
     return dateToISO(d);
   }
 
@@ -125,6 +155,25 @@
     if (!isValidISO(iso)) return '';
     var d = new Date(isoUTC(iso) + Number(n) * 86400000);
     return d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate());
+  }
+
+  function addMonths(iso, n) {
+    if (!isValidISO(iso)) return '';
+    var count = Number(n);
+    if (!isFinite(count)) return '';
+    var parts = iso.split('-');
+    var y = Number(parts[0]);
+    var m0 = Number(parts[1]) - 1 + Math.trunc(count);
+    var ty = y + Math.floor(m0 / 12);
+    var tm = ((m0 % 12) + 12) % 12;
+    if (ty < LIMITS.MIN_YEAR || ty > LIMITS.MAX_YEAR) return '';
+    var day = Number(parts[2]);
+    var maxDay = new Date(Date.UTC(ty, tm + 1, 0)).getUTCDate();
+    return ty + '-' + pad2(tm + 1) + '-' + pad2(Math.min(day, maxDay));
+  }
+
+  function firstOfMonth(iso) {
+    return isValidISO(iso) ? iso.slice(0, 8) + '01' : '';
   }
 
   function diffDays(isoA, isoB) {
@@ -248,7 +297,7 @@
 
   function normalizeStepStatus(value) {
     if (value == null) return '';
-    var s = String(value).trim().toLocaleLowerCase('tr');
+    var s = String(value).trim().slice(0, 64).toLocaleLowerCase('tr');
     if (!s) return '';
     if (s === 'tamam' || s === 'tamamlandi' || s === 'tamamlandı' || s === 'evet' || s === 'done' || s === 'ok' || s === 'x' || s === '1' || s === 'true') return 'tamam';
     if (s === 'yok' || s === 'yoktur' || s === 'hayir' || s === 'hayır' || s === 'none' || s === 'na' || s === '-' || s === '0' || s === 'false') return 'yok';
@@ -292,7 +341,7 @@
   }
 
   function normalizeRowType(value) {
-    var s = String(value == null ? '' : value).trim().toLocaleLowerCase('tr');
+    var s = String(value == null ? '' : value).trim().slice(0, 200).toLocaleLowerCase('tr');
     if (s.indexOf('karşı') > -1 || s.indexOf('karsi') > -1) return 'Karşı dava';
     if (s.indexOf('birleşen') > -1 || s.indexOf('birlesen') > -1) return 'Birleşen dava';
     if (s.indexOf('asıl') > -1 || s.indexOf('asil') > -1) return 'Asıl dava';
@@ -309,12 +358,42 @@
     };
   }
 
-  function newId(prefix) {
-    return (prefix || 'c') + Date.now().toString(36) + Math.floor(Math.random() * 1679616).toString(36);
-  }
-
   function asString(v) {
     return v == null ? '' : String(v).trim();
+  }
+
+  function clipText(v, max) {
+    var s = asString(v);
+    if (s.length > max) return s.slice(0, max);
+    return s;
+  }
+
+  function cleanId(value) {
+    var s = asString(value);
+    if (!s || s.length > LIMITS.MAX_ID || !/^[A-Za-z0-9_-]+$/.test(s)) return '';
+    if (RESERVED_ID_SET[s.toLowerCase()]) return '';
+    return s;
+  }
+
+  function randomChars(count) {
+    var out = '';
+    try {
+      var c = global.crypto || (typeof crypto !== 'undefined' ? crypto : null);
+      if (c && typeof c.getRandomValues === 'function') {
+        var buf = new Uint32Array(count);
+        c.getRandomValues(buf);
+        for (var i = 0; i < count; i += 1) out += ID_ALPHABET.charAt(buf[i] % ID_ALPHABET.length);
+        return out;
+      }
+    } catch (e) { /* Math.random yedeğine düş */ }
+    for (var j = 0; j < count; j += 1) out += ID_ALPHABET.charAt(Math.floor(Math.random() * ID_ALPHABET.length));
+    return out;
+  }
+
+  function newId(prefix) {
+    var p = asString(prefix).slice(0, 16);
+    if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(p)) p = 'c';
+    return p + Date.now().toString(36) + randomChars(8);
   }
 
   function asInt(v) {
@@ -328,9 +407,9 @@
     var tur = index === 0 ? 'Asıl dava' : normalizeRowType(row.tur);
     return {
       tur: tur,
-      ad: asString(row.ad),
-      davaci: asString(row.davaci),
-      davali: asString(row.davali),
+      ad: clipText(row.ad, LIMITS.MAX_TEXT),
+      davaci: clipText(row.davaci, LIMITS.MAX_TEXT),
+      davali: clipText(row.davali, LIMITS.MAX_TEXT),
       adimlar: normalizeSteps(row.adimlar)
     };
   }
@@ -339,6 +418,9 @@
     if (!c || typeof c !== 'object') c = {};
     var onInc = isValidISO(c.onInc) ? c.onInc : '';
     var rows = Array.isArray(c.rows) ? c.rows.filter(function (r) { return r && typeof r === 'object'; }) : [];
+    if (rows.length > LIMITS.MAX_ROWS_PER_CASE) {
+      throw new Error('Bir dosyada en fazla ' + LIMITS.MAX_ROWS_PER_CASE + ' dava satırı olabilir.');
+    }
     if (!rows.length) rows = [blankRow('Asıl dava')];
     var normalizedRows = rows.map(normalizeRow);
     // İlk satır her zaman esas (asıl) davadır.
@@ -357,27 +439,72 @@
     }
     var yil = asInt(c.yil);
     var esas = asInt(c.esas);
+    var bekletici = !!c.bekletici;
+    var yurtdisi = !!c.yurtdisi;
     var out = {
-      id: asString(c.id) || fallbackId || newId(),
+      id: cleanId(c.id) || cleanId(fallbackId) || newId('c'),
       yil: yil,
       esas: esas,
-      davaci: asString(c.davaci),
-      davali: asString(c.davali),
-      konu: asString(c.konu),
+      davaci: clipText(c.davaci, LIMITS.MAX_TEXT),
+      davali: clipText(c.davali, LIMITS.MAX_TEXT),
+      konu: clipText(c.konu, LIMITS.MAX_TEXT),
       davaTuru: normalizeDavaTuru(c.davaTuru),
       usul: c.usul === 'basit' || c.usul === 'yazili' ? c.usul : undefined,
       adliTatil: typeof c.adliTatil === 'boolean' ? c.adliTatil : undefined,
       onInc: onInc,
       yapildi: !!c.yapildi && !!onInc,
+      bekletici: bekletici,
+      bekleticiMahkeme: bekletici ? clipText(c.bekleticiMahkeme, LIMITS.MAX_BEKLETICI_MAHKEME) : '',
+      bekleticiEsas: bekletici ? clipText(c.bekleticiEsas, LIMITS.MAX_BEKLETICI_ESAS) : '',
+      bekleticiSonSoru: bekletici && isValidISO(c.bekleticiSonSoru) ? c.bekleticiSonSoru : '',
+      yurtdisi: yurtdisi,
+      yurtdisiUlke: yurtdisi ? clipText(c.yurtdisiUlke, LIMITS.MAX_YURTDISI_ULKE) : '',
+      yurtdisiKonsolosluk: yurtdisi ? clipText(c.yurtdisiKonsolosluk, LIMITS.MAX_YURTDISI_KONSOLOSLUK) : '',
+      yurtdisiBaslangic: yurtdisi && isValidISO(c.yurtdisiBaslangic) ? c.yurtdisiBaslangic : '',
+      yurtdisiSonSoru: yurtdisi && isValidISO(c.yurtdisiSonSoru) ? c.yurtdisiSonSoru : '',
       rows: normalizedRows
     };
     return applyUsulRules(out);
   }
 
+  function normalizeCases(list, prefix) {
+    var arr = Array.isArray(list) ? list : [];
+    if (arr.length > LIMITS.MAX_CASES) {
+      throw new Error('En fazla ' + LIMITS.MAX_CASES + ' dosya destekleniyor.');
+    }
+    var p = cleanId(prefix) || 'c';
+    var out = [];
+    var seen = Object.create(null);
+    var totalRows = 0;
+    for (var i = 0; i < arr.length; i += 1) {
+      var fallback = p + (i + 1);
+      var c = normalizeCase(arr[i], fallback);
+      var id = cleanId(c.id);
+      if (!id || seen[id]) {
+        var base = cleanId(fallback) || (p + (i + 1));
+        var candidate = base;
+        var n = 2;
+        while (seen[candidate]) {
+          candidate = base + '-' + n;
+          n += 1;
+        }
+        id = candidate;
+        c.id = id;
+      }
+      totalRows += c.rows.length;
+      if (totalRows > LIMITS.MAX_TOTAL_ROWS) {
+        throw new Error('Toplam dava satırı sayısı en fazla ' + LIMITS.MAX_TOTAL_ROWS + ' olabilir.');
+      }
+      seen[id] = true;
+      out.push(c);
+    }
+    return out;
+  }
+
   function hasPending(c) {
     var rows = c && Array.isArray(c.rows) ? c.rows : [];
     for (var i = 0; i < rows.length; i += 1) {
-      var steps = rows[i].adimlar || [];
+      var steps = rows[i] && rows[i].adimlar || [];
       for (var j = 0; j < steps.length; j += 1) {
         if (steps[j] && steps[j].d === 'bekliyor') return true;
       }
@@ -401,7 +528,7 @@
   function statusInfo(c, todayIso, soonDays) {
     var today = todayIso || todayISO();
     var status = caseStatus(c, today, soonDays);
-    var meta = STATUS_META[status];
+    var meta = hasOwn(STATUS_META, status) ? STATUS_META[status] : STATUS_META.uyari;
     var days = c && isValidISO(c.onInc) ? diffDays(c.onInc, today) : null;
     var label = meta.label;
     if (status === 'yaklasan') {
@@ -424,7 +551,7 @@
   function pendingStepInfo(c) {
     var rows = c && Array.isArray(c.rows) ? c.rows : [];
     for (var i = 0; i < rows.length; i += 1) {
-      var steps = rows[i].adimlar || [];
+      var steps = rows[i] && rows[i].adimlar || [];
       for (var j = 0; j < steps.length; j += 1) {
         if (steps[j] && steps[j].d === 'bekliyor') {
           return { row: rows[i], rowIndex: i, stepIndex: j, step: steps[j], stepLabel: STEPS[j] };
@@ -449,13 +576,52 @@
     }));
   }
 
+  // Bekletici mesele: son sorma tarihinden sonraki ilk ayın 1'inden itibaren hatırlatılır.
+  function isBekleticiDue(c, todayIso) {
+    if (!c || !c.bekletici) return false;
+    var today = isValidISO(todayIso) ? todayIso : todayISO();
+    var last = c.bekleticiSonSoru;
+    if (!isValidISO(last)) return true;
+    return firstOfMonth(today) > last;
+  }
+
+  function yurtdisiNextDue(c) {
+    if (!c || !c.yurtdisi) return '';
+    var anchor = isValidISO(c.yurtdisiSonSoru) ? c.yurtdisiSonSoru : c.yurtdisiBaslangic;
+    if (!isValidISO(anchor)) return '';
+    return addMonths(anchor, YURTDISI_REMINDER_MONTHS);
+  }
+
+  // Yurtdışı tebligat: son sorma (yoksa başlangıç) tarihinden üç ay sonra hatırlatılır.
+  function isYurtdisiDue(c, todayIso) {
+    if (!c || !c.yurtdisi) return false;
+    var today = isValidISO(todayIso) ? todayIso : todayISO();
+    var next = yurtdisiNextDue(c);
+    if (!next) return true;
+    return today >= next;
+  }
+
+  function bekleticiReminderCases(cases, todayIso) {
+    var today = isValidISO(todayIso) ? todayIso : todayISO();
+    return sortCases((cases || []).filter(function (c) { return isBekleticiDue(c, today); }));
+  }
+
+  function yurtdisiReminderCases(cases, todayIso) {
+    var today = isValidISO(todayIso) ? todayIso : todayISO();
+    return sortCases((cases || []).filter(function (c) { return isYurtdisiDue(c, today); }));
+  }
+
   function caseCounts(cases, todayIso) {
     var today = todayIso || todayISO();
     var counts = { all: 0 };
     STATUS_KEYS.forEach(function (k) { counts[k] = 0; });
+    counts.bekletici = 0;
+    counts.yurtdisi = 0;
     (cases || []).forEach(function (c) {
       counts.all += 1;
       counts[caseStatus(c, today)] += 1;
+      if (c && c.bekletici) counts.bekletici += 1;
+      if (c && c.yurtdisi) counts.yurtdisi += 1;
     });
     return counts;
   }
@@ -509,12 +675,16 @@
   }
 
   function normalizeDavaTuru(value) {
-    if (value != null && DAVA_TURLERI[String(value)]) return String(value);
+    if (value != null) {
+      var key = String(value);
+      if (hasOwn(DAVA_TURLERI, key)) return key;
+    }
     return matchDavaTuru(value);
   }
 
   function davaTuruInfo(value) {
-    return DAVA_TURLERI[normalizeDavaTuru(value)] || DAVA_TURLERI.diger;
+    var key = normalizeDavaTuru(value);
+    return hasOwn(DAVA_TURLERI, key) ? DAVA_TURLERI[key] : DAVA_TURLERI.diger;
   }
 
   function applyUsulRules(c) {
@@ -544,9 +714,14 @@
       String(c.esas),
       c.davaci || '',
       c.davali || '',
-      c.konu || ''
+      c.konu || '',
+      c.bekleticiMahkeme || '',
+      c.bekleticiEsas || '',
+      c.yurtdisiUlke || '',
+      c.yurtdisiKonsolosluk || ''
     ];
     (c.rows || []).forEach(function (r) {
+      if (!r || typeof r !== 'object') return;
       parts.push(r.tur || '', r.ad || '', r.davaci || '', r.davali || '');
     });
     return normSearch(parts.join(' '));
@@ -554,10 +729,12 @@
 
   function filterCases(cases, view, query, todayIso) {
     var today = todayIso || todayISO();
-    var q = normSearch(query || '');
+    var q = normSearch(query || '').slice(0, LIMITS.MAX_QUERY_LENGTH);
     var v = view || 'all';
     return sortCases((cases || []).filter(function (c) {
-      if (v !== 'all' && STATUS_KEYS.indexOf(v) > -1) {
+      if (v === 'bekletici' && !c.bekletici) return false;
+      if (v === 'yurtdisi' && !c.yurtdisi) return false;
+      if (v !== 'all' && v !== 'bekletici' && v !== 'yurtdisi' && STATUS_KEYS.indexOf(v) > -1) {
         if (caseStatus(c, today) !== v) return false;
       }
       if (q && searchText(c).indexOf(q) === -1) return false;
@@ -567,8 +744,8 @@
 
   function partyRoles(c) {
     var rows = c && Array.isArray(c.rows) ? c.rows : [];
-    var hasKarsi = rows.some(function (r) { return r.tur === 'Karşı dava'; });
-    var hasBirlesen = rows.some(function (r) { return r.tur === 'Birleşen dava'; });
+    var hasKarsi = rows.some(function (r) { return r && r.tur === 'Karşı dava'; });
+    var hasBirlesen = rows.some(function (r) { return r && r.tur === 'Birleşen dava'; });
     return {
       hasKarsi: hasKarsi,
       hasBirlesen: hasBirlesen,
@@ -586,17 +763,43 @@
     if (!c || typeof c !== 'object') return ['Dosya verisi geçersiz.'];
     var yil = Number(c.yil);
     var esas = Number(c.esas);
-    if (!isFinite(yil) || Math.floor(yil) !== yil || yil < 1900 || yil > 2200) {
-      errors.push('Geçerli bir yıl girin.');
+    if (!isFinite(yil) || Math.floor(yil) !== yil || yil < LIMITS.MIN_YEAR || yil > LIMITS.MAX_YEAR) {
+      errors.push('Geçerli bir yıl girin (' + LIMITS.MIN_YEAR + '–' + LIMITS.MAX_YEAR + ').');
     }
     if (!isFinite(esas) || Math.floor(esas) !== esas || esas < 1) {
       errors.push('Geçerli bir esas numarası girin.');
+    } else if (esas > LIMITS.MAX_ESAS) {
+      errors.push('Esas numarası en fazla ' + LIMITS.MAX_ESAS + ' olabilir.');
     }
     if (!asString(c.davaci)) errors.push('Davacı adı gerekli.');
     if (!asString(c.davali)) errors.push('Davalı adı gerekli.');
+    [
+      ['Davacı adı', c.davaci],
+      ['Davalı adı', c.davali],
+      ['Konu', c.konu]
+    ].forEach(function (pair) {
+      if (asString(pair[1]).length > LIMITS.MAX_TEXT) {
+        errors.push(pair[0] + ' en fazla ' + LIMITS.MAX_TEXT + ' karakter olabilir.');
+      }
+    });
+    [
+      ['Bekletici mesele mahkemesi', c.bekleticiMahkeme, LIMITS.MAX_BEKLETICI_MAHKEME],
+      ['Bekletici mesele esas no', c.bekleticiEsas, LIMITS.MAX_BEKLETICI_ESAS],
+      ['Yurtdışı tebligat ülkesi', c.yurtdisiUlke, LIMITS.MAX_YURTDISI_ULKE],
+      ['Yurtdışı tebligat konsolosluğu', c.yurtdisiKonsolosluk, LIMITS.MAX_YURTDISI_KONSOLOSLUK]
+    ].forEach(function (t) {
+      if (asString(t[1]).length > t[2]) errors.push(t[0] + ' en fazla ' + t[2] + ' karakter olabilir.');
+    });
+    if (c.bekletici && !asString(c.bekleticiMahkeme)) errors.push('Bekletici mesele için mahkeme adı gerekli.');
+    if (c.bekletici && !asString(c.bekleticiEsas)) errors.push('Bekletici mesele için esas numarası gerekli.');
+    if (c.yurtdisi && !asString(c.yurtdisiUlke)) errors.push('Yurtdışı tebligat için ülke gerekli.');
+    if (c.yurtdisi && !asString(c.yurtdisiKonsolosluk)) errors.push('Yurtdışı tebligat için konsolosluk gerekli.');
+    if (c.bekleticiSonSoru && !isValidISO(c.bekleticiSonSoru)) errors.push('Bekletici mesele son sorma tarihi geçersiz.');
+    if (c.yurtdisiBaslangic && !isValidISO(c.yurtdisiBaslangic)) errors.push('Yurtdışı tebligat başlangıç tarihi geçersiz.');
+    if (c.yurtdisiSonSoru && !isValidISO(c.yurtdisiSonSoru)) errors.push('Yurtdışı tebligat son sorma tarihi geçersiz.');
     if (c.onInc && !isValidISO(c.onInc)) errors.push('Ön inceleme tarihi geçersiz.');
     if (c.yapildi && !c.onInc) errors.push('“Ön inceleme yapıldı” için ön inceleme tarihi girin.');
-    if (c.davaTuru != null && !DAVA_TURLERI[c.davaTuru]) errors.push('Dava türü geçersiz.');
+    if (c.davaTuru != null && !hasOwn(DAVA_TURLERI, String(c.davaTuru))) errors.push('Dava türü geçersiz.');
     if (c.usul != null && c.usul !== 'yazili' && c.usul !== 'basit') errors.push('Yargılama usulü geçersiz.');
     if (c.adliTatil != null && typeof c.adliTatil !== 'boolean') errors.push('Adli tatil alanı geçersiz.');
     var rows = Array.isArray(c.rows) ? c.rows : [];
@@ -604,11 +807,33 @@
       errors.push('En az bir dava satırı olmalı.');
       return errors;
     }
-    if (rows[0].tur !== 'Asıl dava') errors.push('İlk dava satırı “Asıl dava” olmalı.');
+    if (rows.length > LIMITS.MAX_ROWS_PER_CASE) {
+      errors.push('Bir dosyada en fazla ' + LIMITS.MAX_ROWS_PER_CASE + ' dava satırı olabilir.');
+      return errors;
+    }
+    var first = rows[0];
+    if (!first || typeof first !== 'object') {
+      errors.push('İlk dava satırı geçersiz.');
+      return errors;
+    }
+    if (first.tur !== 'Asıl dava') errors.push('İlk dava satırı “Asıl dava” olmalı.');
     var karsiCount = 0;
-    var birlesenAdSet = {};
+    var birlesenAdSet = Object.create(null);
     rows.forEach(function (r, i) {
+      if (!r || typeof r !== 'object') {
+        errors.push('Dava satırı geçersiz.');
+        return;
+      }
       var tur = r.tur || 'Asıl dava';
+      [
+        ['Birleşen dava adı', r.ad],
+        ['Satır davacı adı', r.davaci],
+        ['Satır davalı adı', r.davali]
+      ].forEach(function (pair) {
+        if (asString(pair[1]).length > LIMITS.MAX_TEXT) {
+          errors.push(tur + ' – ' + pair[0] + ' en fazla ' + LIMITS.MAX_TEXT + ' karakter olabilir.');
+        }
+      });
       if (tur === 'Karşı dava') {
         karsiCount += 1;
         if (karsiCount > 1) errors.push('Birden fazla karşı dava satırı olamaz.');
@@ -654,6 +879,10 @@
     STEP_DEFS: STEP_DEFS,
     SOON_DAYS: SOON_DAYS,
     RESPONSE_DAYS: RESPONSE_DAYS,
+    YURTDISI_REMINDER_MONTHS: YURTDISI_REMINDER_MONTHS,
+    HMK_BEKLETICI_TEXT: HMK_BEKLETICI_TEXT,
+    HMK_BEKLETICI_SUMMARY: HMK_BEKLETICI_SUMMARY,
+    LIMITS: LIMITS,
     STATUS_META: STATUS_META,
     STATUS_KEYS: STATUS_KEYS,
     USUL_LABELS: USUL_LABELS,
@@ -661,11 +890,14 @@
     AY: AY,
     GUN: GUN,
     pad2: pad2,
+    hasOwn: hasOwn,
     parseISO: parseISO,
     dateToISO: dateToISO,
     todayISO: todayISO,
     isValidISO: isValidISO,
     addDays: addDays,
+    addMonths: addMonths,
+    firstOfMonth: firstOfMonth,
     diffDays: diffDays,
     formatDate: formatDate,
     formatDateLong: formatDateLong,
@@ -686,14 +918,21 @@
     normalizeSteps: normalizeSteps,
     normalizeRowType: normalizeRowType,
     blankRow: blankRow,
+    cleanId: cleanId,
     newId: newId,
     normalizeCase: normalizeCase,
+    normalizeCases: normalizeCases,
     hasPending: hasPending,
     pendingStepInfo: pendingStepInfo,
     caseStatus: caseStatus,
     statusInfo: statusInfo,
     todayOnIncCases: todayOnIncCases,
     criticalCases: criticalCases,
+    isBekleticiDue: isBekleticiDue,
+    yurtdisiNextDue: yurtdisiNextDue,
+    isYurtdisiDue: isYurtdisiDue,
+    bekleticiReminderCases: bekleticiReminderCases,
+    yurtdisiReminderCases: yurtdisiReminderCases,
     caseCounts: caseCounts,
     sortCases: sortCases,
     normSearch: normSearch,

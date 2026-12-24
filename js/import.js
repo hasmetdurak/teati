@@ -4,6 +4,13 @@
   var Core = global.TeatiCore;
   if (!Core && typeof require === 'function') Core = require('./core.js');
 
+  var LIMITS = {
+    MAX_FILE_BYTES: 5 * 1024 * 1024,
+    MAX_MATRIX_ROWS: 5000,
+    MAX_COLUMNS: 50,
+    MAX_CELL_CHARS: Core.LIMITS.MAX_TEXT
+  };
+
   var HEADER_ALIASES = {
     year: ['yil', 'dosyayili', 'yili', 'yil'],
     esas: ['esasno', 'esas', 'dosyano', 'dosyanumarasi', 'esasnumarasi', 'dosyaesasno', 'esasnosu'],
@@ -33,13 +40,22 @@
     davaTuru: ['davaturu', 'tur', 'dosyaturu', 'davatur'],
     anaEsas: ['anaesas', 'anaesasno', 'anaesasnumarasi', 'bagliesas', 'bagliesasno', 'ilgiliesas', 'ilgiliesasno', 'ustesas', 'ustesasno', 'anadosya', 'anadosyano'],
     birlesenDavaci: ['birlesendavaci', 'birlesendavacisi', 'birlesendavacilar'],
-    birlesenDavali: ['birlesendavali', 'birlesendavalisi', 'birlesendavalilar']
+    birlesenDavali: ['birlesendavali', 'birlesendavalisi', 'birlesendavalilar'],
+    bekletici: ['bekleticimesele', 'bekletici', 'bekleticimeselevar', 'bekleticivar'],
+    bekleticiMahkeme: ['bekleticimahkeme', 'bekleticimahkemesi', 'bekleticimahkemeadi', 'bekleticimeselemahkeme', 'bekleticimeselemahkemesi'],
+    bekleticiEsas: ['bekleticiesas', 'bekleticiesasno', 'bekleticiesasnumarasi', 'bekleticimeseleesas', 'bekleticimeseleesasno'],
+    bekleticiSonSoru: ['bekleticisonsoru', 'bekleticisonsorutarihi', 'bekleticimeselesonsoru', 'bekleticimeselesonsorutarihi'],
+    yurtdisi: ['yurtdisitebligat', 'yurtdisitebligatvar', 'yurtdisi', 'yurtdisitebligi'],
+    yurtdisiUlke: ['yurtdisiulke', 'yurtdisiulkesi', 'yurtdisitebligatulke', 'yurtdisitebligatulkesi'],
+    yurtdisiKonsolosluk: ['yurtdisikonsolosluk', 'yurtdisikonsoloslugu', 'yurtdisikonsolosluklugu', 'yurtdisitebligatkonsolosluk', 'yurtdisitebligatkonsoloslugu', 'konsolosluk'],
+    yurtdisiBaslangic: ['yurtdisibaslangic', 'yurtdisibaslangictarihi', 'yurtdisitebligattarihi', 'yurtdisitebligatbaslangic', 'yurtdisitebligatbaslangictarihi'],
+    yurtdisiSonSoru: ['yurtdisisonsoru', 'yurtdisisonsorutarihi', 'yurtdisitebligatsonsoru', 'yurtdisitebligatsonsorutarihi']
   };
 
-  var HEADER_MAP = {};
+  var HEADER_MAP = Object.create(null);
   Object.keys(HEADER_ALIASES).forEach(function (canonical) {
     HEADER_ALIASES[canonical].forEach(function (alias) {
-      if (!HEADER_MAP[alias]) HEADER_MAP[alias] = canonical;
+      if (HEADER_MAP[alias] == null) HEADER_MAP[alias] = canonical;
     });
   });
 
@@ -59,10 +75,10 @@
     karsi: ['karsidavadilekcesi']
   };
 
-  var UYAP_HEADER_MAP = {};
+  var UYAP_HEADER_MAP = Object.create(null);
   Object.keys(UYAP_HEADER_ALIASES).forEach(function (canonical) {
     UYAP_HEADER_ALIASES[canonical].forEach(function (alias) {
-      if (!UYAP_HEADER_MAP[alias]) UYAP_HEADER_MAP[alias] = canonical;
+      if (UYAP_HEADER_MAP[alias] == null) UYAP_HEADER_MAP[alias] = canonical;
     });
   });
 
@@ -93,7 +109,16 @@
     davaTuru: 'Dava Türü',
     anaEsas: 'Ana Esas',
     birlesenDavaci: 'Birleşen Davacı',
-    birlesenDavali: 'Birleşen Davalı'
+    birlesenDavali: 'Birleşen Davalı',
+    bekletici: 'Bekletici Mesele',
+    bekleticiMahkeme: 'Bekletici Mahkeme',
+    bekleticiEsas: 'Bekletici Esas',
+    bekleticiSonSoru: 'Bekletici Son Soru',
+    yurtdisi: 'Yurtdışı Tebligat',
+    yurtdisiUlke: 'Yurtdışı Ülke',
+    yurtdisiKonsolosluk: 'Yurtdışı Konsolosluk',
+    yurtdisiBaslangic: 'Yurtdışı Başlangıç',
+    yurtdisiSonSoru: 'Yurtdışı Son Soru'
   };
 
   var EXPORT_HEADERS = [
@@ -102,11 +127,15 @@
     'Cevaba Cevap Durumu', 'Cevaba Cevap Tebliğ',
     'İkinci Cevap Durumu', 'İkinci Cevap Tebliğ',
     'Ön İnceleme', 'Yapıldı', 'Dava Türü', 'Ana Esas',
-    'Birleşen Davacı', 'Birleşen Davalı'
+    'Birleşen Davacı', 'Birleşen Davalı',
+    'Bekletici Mesele', 'Bekletici Mahkeme', 'Bekletici Esas', 'Bekletici Son Soru',
+    'Yurtdışı Tebligat', 'Yurtdışı Ülke', 'Yurtdışı Konsolosluk', 'Yurtdışı Başlangıç', 'Yurtdışı Son Soru'
   ];
 
   function normKey(value) {
     return String(value == null ? '' : value)
+      .trim()
+      .slice(0, 200)
       .toLocaleLowerCase('tr')
       .replace(/ı/g, 'i')
       .replace(/ş/g, 's')
@@ -121,8 +150,9 @@
   }
 
   function mapHeaders(row) {
-    var map = {};
-    (row || []).forEach(function (cell, idx) {
+    var map = Object.create(null);
+    if (!Array.isArray(row)) return map;
+    row.forEach(function (cell, idx) {
       var key = normKey(cell);
       if (!key) return;
       var canonical = HEADER_MAP[key];
@@ -132,23 +162,54 @@
   }
 
   function detectDelimiter(text) {
-    var lines = String(text || '').replace(/^\ufeff/, '').split(/\r?\n/).filter(function (l) { return l.trim() !== ''; }).slice(0, 6);
-    var sample = lines.join('\n');
+    var sample = String(text || '').replace(/^\ufeff/, '').slice(0, 10000);
+    var lines = sample.split(/\r?\n/).filter(function (l) { return l.trim() !== ''; }).slice(0, 6);
+    sample = lines.join('\n');
     if (sample.indexOf('\t') > -1) return '\t';
-    var semi = (sample.match(/;/g) || []).length;
-    var comma = (sample.match(/,/g) || []).length;
+    var semi = 0;
+    var comma = 0;
+    for (var i = 0; i < sample.length; i += 1) {
+      if (sample[i] === ';') semi += 1;
+      else if (sample[i] === ',') comma += 1;
+    }
     if (semi > 0 && semi >= comma) return ';';
     return ',';
   }
 
   function parseDelimited(text, delimiter) {
-    var src = String(text == null ? '' : text).replace(/^\ufeff/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    var raw = String(text == null ? '' : text).replace(/^\ufeff/, '');
+    if (raw.length > LIMITS.MAX_FILE_BYTES) throw new Error('Dosya çok büyük (en fazla 5 MB).');
+    var src = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
     if (!src.trim()) return [];
     var delim = delimiter || detectDelimiter(src);
+    if (String(delim).length !== 1) throw new Error('CSV ayırıcı geçersiz.');
     var rows = [];
     var row = [];
     var field = '';
     var inQuotes = false;
+    var checkField = function () {
+      if (field.length > LIMITS.MAX_CELL_CHARS) {
+        throw new Error('CSV dosyasında bir hücre en fazla ' + LIMITS.MAX_CELL_CHARS + ' karakter olabilir.');
+      }
+    };
+    var pushField = function () {
+      var value = field.trim();
+      if (value.length > LIMITS.MAX_CELL_CHARS) {
+        throw new Error('CSV dosyasında bir hücre en fazla ' + LIMITS.MAX_CELL_CHARS + ' karakter olabilir.');
+      }
+      if (row.length >= LIMITS.MAX_COLUMNS) {
+        throw new Error('CSV dosyası en fazla ' + LIMITS.MAX_COLUMNS + ' sütun içerebilir.');
+      }
+      row.push(value);
+      field = '';
+    };
+    var pushRow = function () {
+      if (rows.length >= LIMITS.MAX_MATRIX_ROWS) {
+        throw new Error('CSV dosyası en fazla ' + LIMITS.MAX_MATRIX_ROWS + ' satır içerebilir.');
+      }
+      rows.push(row);
+      row = [];
+    };
     for (var i = 0; i < src.length; i += 1) {
       var ch = src[i];
       if (inQuotes) {
@@ -156,29 +217,29 @@
           if (src[i + 1] === '"') {
             field += '"';
             i += 1;
+            checkField();
           } else {
             inQuotes = false;
           }
         } else {
           field += ch;
+          checkField();
         }
       } else if (ch === '"' && field === '') {
         inQuotes = true;
       } else if (ch === delim) {
-        row.push(field.trim());
-        field = '';
+        pushField();
       } else if (ch === '\n') {
-        row.push(field.trim());
-        rows.push(row);
-        row = [];
-        field = '';
+        pushField();
+        pushRow();
       } else {
         field += ch;
+        checkField();
       }
     }
     if (field !== '' || row.length) {
-      row.push(field.trim());
-      rows.push(row);
+      pushField();
+      pushRow();
     }
     return rows.filter(function (r) {
       return r.some(function (c) { return c !== ''; });
@@ -193,7 +254,9 @@
     if (value == null) return '';
     if (value instanceof Date) {
       if (isNaN(value.getTime())) return '';
-      return value.getFullYear() + '-' + pad2(value.getMonth() + 1) + '-' + pad2(value.getDate());
+      var dy = value.getFullYear();
+      if (dy < 1900 || dy > 2200) return '';
+      return dy + '-' + pad2(value.getMonth() + 1) + '-' + pad2(value.getDate());
     }
     if (typeof value === 'number') {
       if (!isFinite(value)) return '';
@@ -205,7 +268,7 @@
     }
     if (typeof value !== 'string') return '';
     var s = value.trim();
-    if (!s) return '';
+    if (!s || s.length > 80) return '';
     var y, mo, day, m;
     if ((m = /^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})(?:[T\s].*)?$/.exec(s))) {
       y = Number(m[1]); mo = Number(m[2]); day = Number(m[3]);
@@ -229,7 +292,7 @@
     if (typeof value === 'boolean') return value;
     if (value instanceof Date) return !isNaN(value.getTime());
     if (typeof value === 'number') return value !== 0;
-    var s = String(value).trim().toLocaleLowerCase('tr');
+    var s = String(value).trim().slice(0, 64).toLocaleLowerCase('tr');
     if (!s) return false;
     if (['evet', 'e', 'true', '1', 'x', 'var', 'yapildi', 'yapıldı', 'tamam', 'tamamlandi', 'tamamlandı', 'yes'].indexOf(s) > -1) return true;
     if (['hayir', 'hayır', 'h', 'false', '0', '', 'yok', 'no', '-'].indexOf(s) > -1) return false;
@@ -243,24 +306,26 @@
   function toText(value) {
     if (value == null) return '';
     if (value instanceof Date) return parseDateLoose(value);
-    return String(value).trim();
+    var s = String(value).trim();
+    return s.length > LIMITS.MAX_CELL_CHARS ? s.slice(0, LIMITS.MAX_CELL_CHARS) : s;
   }
 
   function parseRef(value) {
     if (value == null) return null;
     var s = String(value).trim();
-    if (!s) return null;
+    if (!s || s.length > 80) return null;
     var m = /^(\d{4})\s*[\/\-\s]\s*(\d+)$/.exec(s);
     if (!m) return null;
     var yil = Number(m[1]);
     var esas = Number(m[2]);
-    if (!isFinite(yil) || !isFinite(esas) || esas <= 0 || yil < 1900 || yil > 2200) return null;
+    if (!isFinite(yil) || !isFinite(esas) || esas <= 0 || esas > Core.LIMITS.MAX_ESAS || yil < 1900 || yil > 2200) return null;
     return { yil: yil, esas: esas, key: yil + '/' + esas };
   }
 
   function mapUyapHeaders(row) {
-    var map = {};
-    (row || []).forEach(function (cell, idx) {
+    var map = Object.create(null);
+    if (!Array.isArray(row)) return map;
+    row.forEach(function (cell, idx) {
       var key = normKey(cell);
       if (!key) return;
       var canonical = UYAP_HEADER_MAP[key];
@@ -286,7 +351,7 @@
     if (!m) return null;
     var yil = Number(m[1]);
     var esas = Number(m[2]);
-    if (!isFinite(yil) || !isFinite(esas) || esas <= 0 || yil < 1900 || yil > 2200) return null;
+    if (!isFinite(yil) || !isFinite(esas) || esas <= 0 || esas > Core.LIMITS.MAX_ESAS || yil < 1900 || yil > 2200) return null;
     return { yil: yil, esas: esas, key: yil + '/' + esas };
   }
 
@@ -592,19 +657,23 @@
     return out;
   }
 
+  function appendEntries(target, source) {
+    for (var i = 0; i < source.length; i += 1) target.push(source[i]);
+  }
+
   function parseUyapTable(rows, headerIndex, map) {
     var entries = [];
     var current = null;
-    var hRow = rows[headerIndex] || [];
+    var hRow = Array.isArray(rows[headerIndex]) ? rows[headerIndex] : [];
     var columns = [];
     hRow.forEach(function (cell, idx) {
       var canonical = UYAP_HEADER_MAP[normKey(cell)];
       if (canonical && map[canonical] === idx) {
-        columns.push({ index: idx, canonical: canonical, label: String(cell).trim() });
+        columns.push({ index: idx, canonical: canonical, label: toText(cell) });
       }
     });
     for (var rIdx = headerIndex + 1; rIdx < rows.length; rIdx += 1) {
-      var row = rows[rIdx] || [];
+      var row = Array.isArray(rows[rIdx]) ? rows[rIdx] : [];
       var rowNumber = rIdx + 1;
       var maybe = mapUyapHeaders(row);
       if (maybe.dosyaNo != null && maybe.bilgi != null && Object.keys(maybe).length >= 3) continue;
@@ -612,7 +681,7 @@
       if (!isBlank(rawDosya)) {
         var ref = parseUyapRef(rawDosya);
         if (!ref && !rowHasUyapData(row, map)) continue;
-        if (current) entries = entries.concat(finalizeUyapGroup(current));
+        if (current) appendEntries(entries, finalizeUyapGroup(current));
         current = createUyapGroup(rowNumber, rawDosya, ref);
         processUyapRow(current, row, map, rowNumber);
         continue;
@@ -621,7 +690,7 @@
       if (!rowHasUyapData(row, map)) continue;
       processUyapRow(current, row, map, rowNumber);
     }
-    if (current) entries = entries.concat(finalizeUyapGroup(current));
+    if (current) appendEntries(entries, finalizeUyapGroup(current));
     if (!entries.length) {
       return {
         headerIndex: headerIndex,
@@ -644,24 +713,25 @@
 
   function parseYear(value) {
     if (value == null) return null;
-    var s = String(value).trim();
+    var s = toText(value);
     if (!/^\d{4}$/.test(s)) return null;
     var n = Number(s);
-    return n >= 1900 && n <= 2200 ? n : null;
+    return n >= Core.LIMITS.MIN_YEAR && n <= Core.LIMITS.MAX_YEAR ? n : null;
   }
 
   function parsePositiveInt(value) {
     if (value == null) return null;
     if (typeof value === 'number') {
-      return isFinite(value) && value > 0 && Math.floor(value) === value ? value : null;
+      return isFinite(value) && value > 0 && value <= Core.LIMITS.MAX_ESAS && Math.floor(value) === value ? value : null;
     }
-    var s = String(value).trim();
+    var s = toText(value);
     if (!/^\d+$/.test(s)) return null;
     var n = Number(s);
-    return n > 0 ? n : null;
+    return n > 0 && n <= Core.LIMITS.MAX_ESAS ? n : null;
   }
 
   function field(row, map, key) {
+    if (!row || !map) return undefined;
     var idx = map[key];
     return idx == null ? undefined : row[idx];
   }
@@ -679,7 +749,7 @@
       var col = STEP_COLUMNS[i];
       var rawStatus = field(row, map, col.status);
       var rawDate = field(row, map, col.date);
-      var statusText = isBlank(rawStatus) ? '' : String(rawStatus).trim();
+      var statusText = isBlank(rawStatus) ? '' : toText(rawStatus);
       var date = parseDateLoose(rawDate);
       if (!isBlank(rawDate) && !date) {
         errors.push('Satır ' + rowNumber + ': ' + col.label + ' tebliğ tarihi okunamadı (“' + toText(rawDate) + '”).');
@@ -767,6 +837,70 @@
       errors.push('Satır ' + rowNumber + ': “Yapıldı” alanı anlaşılamadı (“' + toText(yapRaw) + '”). Evet veya hayır yazın.');
       yap = false;
     }
+    var hasBekletici = map.bekletici != null || map.bekleticiMahkeme != null ||
+      map.bekleticiEsas != null || map.bekleticiSonSoru != null;
+    var bekletici = false;
+    var bekleticiMahkeme = '';
+    var bekleticiEsas = '';
+    var bekleticiSonSoru = '';
+    if (hasBekletici) {
+      var bekRaw = field(row, map, 'bekletici');
+      if (!isBlank(bekRaw)) {
+        bekletici = parseBool(bekRaw);
+        if (bekletici === null) {
+          errors.push('Satır ' + rowNumber + ': “Bekletici mesele” alanı anlaşılamadı (“' + toText(bekRaw) + '”). Evet veya hayır yazın.');
+          bekletici = false;
+        }
+      }
+      if (bekletici) {
+        bekleticiMahkeme = toText(field(row, map, 'bekleticiMahkeme'));
+        bekleticiEsas = toText(field(row, map, 'bekleticiEsas'));
+        var bekSonRaw = field(row, map, 'bekleticiSonSoru');
+        if (!isBlank(bekSonRaw)) {
+          bekleticiSonSoru = parseDateLoose(bekSonRaw);
+          if (!bekleticiSonSoru) {
+            errors.push('Satır ' + rowNumber + ': Bekletici mesele son sorma tarihi okunamadı (“' + toText(bekSonRaw) + '”).');
+          }
+        }
+        if (!bekleticiSonSoru) bekleticiSonSoru = Core.todayISO();
+      }
+    }
+    var hasYurtdisi = map.yurtdisi != null || map.yurtdisiUlke != null ||
+      map.yurtdisiKonsolosluk != null || map.yurtdisiBaslangic != null || map.yurtdisiSonSoru != null;
+    var yurtdisi = false;
+    var yurtdisiUlke = '';
+    var yurtdisiKonsolosluk = '';
+    var yurtdisiBaslangic = '';
+    var yurtdisiSonSoru = '';
+    if (hasYurtdisi) {
+      var yurRaw = field(row, map, 'yurtdisi');
+      if (!isBlank(yurRaw)) {
+        yurtdisi = parseBool(yurRaw);
+        if (yurtdisi === null) {
+          errors.push('Satır ' + rowNumber + ': “Yurtdışı tebligat” alanı anlaşılamadı (“' + toText(yurRaw) + '”). Evet veya hayır yazın.');
+          yurtdisi = false;
+        }
+      }
+      if (yurtdisi) {
+        yurtdisiUlke = toText(field(row, map, 'yurtdisiUlke'));
+        yurtdisiKonsolosluk = toText(field(row, map, 'yurtdisiKonsolosluk'));
+        var yBaseRaw = field(row, map, 'yurtdisiBaslangic');
+        if (!isBlank(yBaseRaw)) {
+          yurtdisiBaslangic = parseDateLoose(yBaseRaw);
+          if (!yurtdisiBaslangic) {
+            errors.push('Satır ' + rowNumber + ': Yurtdışı tebligat başlangıç tarihi okunamadı (“' + toText(yBaseRaw) + '”).');
+          }
+        }
+        if (!yurtdisiBaslangic) yurtdisiBaslangic = Core.todayISO();
+        var ySonRaw = field(row, map, 'yurtdisiSonSoru');
+        if (!isBlank(ySonRaw)) {
+          yurtdisiSonSoru = parseDateLoose(ySonRaw);
+          if (!yurtdisiSonSoru) {
+            errors.push('Satır ' + rowNumber + ': Yurtdışı tebligat son sorma tarihi okunamadı (“' + toText(ySonRaw) + '”).');
+          }
+        }
+      }
+    }
     var steps = parseStepsFromRow(row, map, rowNumber, errors);
     var tempCase = {
       yil: yil == null ? 0 : yil,
@@ -776,6 +910,15 @@
       konu: konu,
       onInc: onInc,
       yapildi: !!yap && !!onInc,
+      bekletici: hasBekletici ? bekletici : false,
+      bekleticiMahkeme: hasBekletici ? bekleticiMahkeme : '',
+      bekleticiEsas: hasBekletici ? bekleticiEsas : '',
+      bekleticiSonSoru: hasBekletici ? bekleticiSonSoru : '',
+      yurtdisi: hasYurtdisi ? yurtdisi : false,
+      yurtdisiUlke: hasYurtdisi ? yurtdisiUlke : '',
+      yurtdisiKonsolosluk: hasYurtdisi ? yurtdisiKonsolosluk : '',
+      yurtdisiBaslangic: hasYurtdisi ? yurtdisiBaslangic : '',
+      yurtdisiSonSoru: hasYurtdisi ? yurtdisiSonSoru : '',
       rows: [{
         tur: 'Asıl dava',
         ad: '',
@@ -805,6 +948,15 @@
       konu: konu,
       onInc: onInc,
       yapildi: !!yap && !!onInc,
+      bekletici: hasBekletici ? bekletici : undefined,
+      bekleticiMahkeme: hasBekletici ? bekleticiMahkeme : undefined,
+      bekleticiEsas: hasBekletici ? bekleticiEsas : undefined,
+      bekleticiSonSoru: hasBekletici ? bekleticiSonSoru : undefined,
+      yurtdisi: hasYurtdisi ? yurtdisi : undefined,
+      yurtdisiUlke: hasYurtdisi ? yurtdisiUlke : undefined,
+      yurtdisiKonsolosluk: hasYurtdisi ? yurtdisiKonsolosluk : undefined,
+      yurtdisiBaslangic: hasYurtdisi ? yurtdisiBaslangic : undefined,
+      yurtdisiSonSoru: hasYurtdisi ? yurtdisiSonSoru : undefined,
       steps: steps
     };
   }
@@ -861,14 +1013,32 @@
     };
   }
 
+  function tableLimitError(message) {
+    return {
+      headerIndex: -1,
+      headerMap: Object.create(null),
+      columns: [],
+      entries: [],
+      errors: [message]
+    };
+  }
+
   function parseTable(matrix) {
     var rows = Array.isArray(matrix) ? matrix : [];
+    if (rows.length > LIMITS.MAX_MATRIX_ROWS) {
+      return tableLimitError('Tablo en fazla ' + LIMITS.MAX_MATRIX_ROWS + ' satır içerebilir.');
+    }
+    for (var ri = 0; ri < rows.length; ri += 1) {
+      if (Array.isArray(rows[ri]) && rows[ri].length > LIMITS.MAX_COLUMNS) {
+        return tableLimitError('Tablo en fazla ' + LIMITS.MAX_COLUMNS + ' sütun içerebilir.');
+      }
+    }
     var uyap = detectUyapHeader(rows);
     if (uyap) return parseUyapTable(rows, uyap.index, uyap.map);
     var best = { idx: -1, map: null, score: 0 };
     var limit = Math.min(rows.length, 12);
     for (var i = 0; i < limit; i += 1) {
-      var r = rows[i] || [];
+      var r = Array.isArray(rows[i]) ? rows[i] : [];
       var map = mapHeaders(r);
       var score = Object.keys(map).length;
       if (score > best.score) best = { idx: i, map: map, score: score };
@@ -877,24 +1047,24 @@
     if (best.idx === -1 || best.score < 2 || !hasKey) {
       return {
         headerIndex: -1,
-        headerMap: {},
+        headerMap: Object.create(null),
         columns: [],
         entries: [],
         errors: ['Başlık satırı tanınamadı. İlk satırda “Esas No”, “Davacı”, “Davalı” gibi sütun başlıkları olmalı. Örnek şablonu indirip kullanabilirsiniz.']
       };
     }
-    var hRow = rows[best.idx] || [];
+    var hRow = Array.isArray(rows[best.idx]) ? rows[best.idx] : [];
     var columns = [];
     hRow.forEach(function (cell, idx) {
       var key = normKey(cell);
       var canonical = HEADER_MAP[key];
       if (canonical && best.map[canonical] === idx) {
-        columns.push({ index: idx, canonical: canonical, label: String(cell).trim() });
+        columns.push({ index: idx, canonical: canonical, label: toText(cell) });
       }
     });
     var entries = [];
     for (var rIdx = best.idx + 1; rIdx < rows.length; rIdx += 1) {
-      var row = rows[rIdx] || [];
+      var row = Array.isArray(rows[rIdx]) ? rows[rIdx] : [];
       var blank = row.every(function (c) { return isBlank(c); });
       if (blank) continue;
       var rowNumber = rIdx + 1;
@@ -958,9 +1128,9 @@
   function entriesToImport(entries, existingCases, options) {
     var opts = options || {};
     var updateExisting = opts.updateExisting !== false;
-    var cases = (existingCases || []).map(cloneCase);
-    var map = {};
-    var original = {};
+    var cases = Core.normalizeCases(existingCases || [], 'c');
+    var map = Object.create(null);
+    var original = Object.create(null);
     cases.forEach(function (c) {
       var key = c.yil + '/' + c.esas;
       map[key] = c;
@@ -1004,6 +1174,11 @@
           if (e.davaTuru != null) existing.davaTuru = e.davaTuru;
           if (e.usul === 'yazili' || e.usul === 'basit') existing.usul = e.usul;
           if (typeof e.adliTatil === 'boolean') existing.adliTatil = e.adliTatil;
+          ['bekletici', 'bekleticiMahkeme', 'bekleticiEsas', 'bekleticiSonSoru',
+            'yurtdisi', 'yurtdisiUlke', 'yurtdisiKonsolosluk', 'yurtdisiBaslangic', 'yurtdisiSonSoru'
+          ].forEach(function (f) {
+            if (e[f] !== undefined) existing[f] = e[f];
+          });
           if (!existing.rows || !existing.rows.length) existing.rows = [Core.blankRow('Asıl dava')];
           existing.rows[0].tur = 'Asıl dava';
           existing.rows[0].ad = '';
@@ -1015,6 +1190,9 @@
           stats.mainSkipped += 1;
         }
         return;
+      }
+      if (cases.length >= Core.LIMITS.MAX_CASES) {
+        throw new Error('En fazla ' + Core.LIMITS.MAX_CASES + ' dosya saklanabilir; içe aktarma sınırı aşıldı.');
       }
       var c = Core.normalizeCase({
         id: Core.newId('i'),
@@ -1028,6 +1206,15 @@
         davaTuru: e.davaTuru != null ? e.davaTuru : 'diger',
         usul: e.usul === 'yazili' || e.usul === 'basit' ? e.usul : undefined,
         adliTatil: typeof e.adliTatil === 'boolean' ? e.adliTatil : undefined,
+        bekletici: e.bekletici,
+        bekleticiMahkeme: e.bekleticiMahkeme,
+        bekleticiEsas: e.bekleticiEsas,
+        bekleticiSonSoru: e.bekleticiSonSoru,
+        yurtdisi: e.yurtdisi,
+        yurtdisiUlke: e.yurtdisiUlke,
+        yurtdisiKonsolosluk: e.yurtdisiKonsolosluk,
+        yurtdisiBaslangic: e.yurtdisiBaslangic,
+        yurtdisiSonSoru: e.yurtdisiSonSoru,
         rows: [{
           tur: 'Asıl dava',
           ad: '',
@@ -1057,6 +1244,11 @@
           kRow.adimlar = cloneSteps(e.steps);
           stats.karsiUpdated += 1;
         } else {
+          if (parent.rows.length >= Core.LIMITS.MAX_ROWS_PER_CASE) {
+            stats.errors.push('Satır ' + e.rowNumber + ': Bir dosyada en fazla ' + Core.LIMITS.MAX_ROWS_PER_CASE + ' dava satırı olabilir.');
+            stats.skipped += 1;
+            return;
+          }
           parent.rows.push({
             tur: 'Karşı dava',
             ad: '',
@@ -1079,6 +1271,11 @@
         if (e.davali) found.davali = e.davali;
         stats.birlesenUpdated += 1;
       } else {
+        if (parent.rows.length >= Core.LIMITS.MAX_ROWS_PER_CASE) {
+          stats.errors.push('Satır ' + e.rowNumber + ': Bir dosyada en fazla ' + Core.LIMITS.MAX_ROWS_PER_CASE + ' dava satırı olabilir.');
+          stats.skipped += 1;
+          return;
+        }
         parent.rows.push({
           tur: 'Birleşen dava',
           ad: e.ad,
@@ -1090,7 +1287,7 @@
       }
     });
 
-    var normalized = cases.map(function (c, idx) { return Core.normalizeCase(c, c.id || ('i' + idx)); });
+    var normalized = Core.normalizeCases(cases, 'i');
     return { cases: normalized, stats: stats };
   }
 
@@ -1105,6 +1302,20 @@
     var rows = [];
     var mainSteps = c.rows[0] ? c.rows[0].adimlar : Core.blankSteps();
     var mainCols = [formatStepForExport(mainSteps[0]), formatStepForExport(mainSteps[1]), formatStepForExport(mainSteps[2])];
+    var emptyExtra = ['', '', '', '', '', '', '', '', ''];
+    var bekleticiCols = [
+      c.bekletici ? 'evet' : 'hayır',
+      c.bekletici ? (c.bekleticiMahkeme || '') : '',
+      c.bekletici ? (c.bekleticiEsas || '') : '',
+      c.bekletici && c.bekleticiSonSoru ? Core.formatDate(c.bekleticiSonSoru) : ''
+    ];
+    var yurtdisiCols = [
+      c.yurtdisi ? 'evet' : 'hayır',
+      c.yurtdisi ? (c.yurtdisiUlke || '') : '',
+      c.yurtdisi ? (c.yurtdisiKonsolosluk || '') : '',
+      c.yurtdisi && c.yurtdisiBaslangic ? Core.formatDate(c.yurtdisiBaslangic) : '',
+      c.yurtdisi && c.yurtdisiSonSoru ? Core.formatDate(c.yurtdisiSonSoru) : ''
+    ];
     rows.push([
       c.yil, c.esas, c.davaci, c.davali, c.konu,
       mainCols[0].durum, mainCols[0].tarih,
@@ -1113,7 +1324,7 @@
       c.onInc ? Core.formatDate(c.onInc) : '',
       c.yapildi ? 'evet' : 'hayır',
       'Asıl dava', '', '', ''
-    ]);
+    ].concat(bekleticiCols, yurtdisiCols));
     (c.rows || []).slice(1).forEach(function (r) {
       var st = [formatStepForExport(r.adimlar[0]), formatStepForExport(r.adimlar[1]), formatStepForExport(r.adimlar[2])];
       if (r.tur === 'Karşı dava') {
@@ -1123,7 +1334,7 @@
           st[1].durum, st[1].tarih,
           st[2].durum, st[2].tarih,
           '', '', 'Karşı dava', c.yil + '/' + c.esas, '', ''
-        ]);
+        ].concat(emptyExtra));
       } else if (r.tur === 'Birleşen dava') {
         var ref = parseRef(r.ad);
         var yilOut = ref ? '' : c.yil;
@@ -1134,7 +1345,7 @@
           st[1].durum, st[1].tarih,
           st[2].durum, st[2].tarih,
           '', '', 'Birleşen dava', c.yil + '/' + c.esas, r.davaci || '', r.davali || ''
-        ]);
+        ].concat(emptyExtra));
       }
     });
     return rows;
@@ -1148,9 +1359,15 @@
     return rows;
   }
 
+  function neutralizeCsvFormula(value) {
+    var s = String(value);
+    if (/^[\t\r]/.test(s) || /^[\s\uFEFF]*[=+\-@]/.test(s)) return "'" + s;
+    return s;
+  }
+
   function csvEscape(value) {
     if (value == null) return '';
-    var s = String(value);
+    var s = neutralizeCsvFormula(value);
     if (/[";\r\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
     return s;
   }
@@ -1159,7 +1376,7 @@
     var d = delimiter || ';';
     var esc = function (value) {
       if (value == null) return '';
-      var s = String(value);
+      var s = neutralizeCsvFormula(value);
       if (s.indexOf('"') > -1 || s.indexOf(d) > -1 || /[\r\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
       return s;
     };
@@ -1180,14 +1397,17 @@
       'tamam', '03.11.' + yil,
       'yok', '',
       '20.11.' + yil, 'evet',
-      'Asıl dava', '', '', ''
+      'Asıl dava', '', '', '',
+      'evet', 'İstanbul 3. Asliye Hukuk Mahkemesi', '2025/812', '05.01.' + yil,
+      'hayır', '', '', '', ''
     ]);
     rows.push([
       '', '', '', '', '',
       'tamam', '10.10.' + yil,
       'tamam', '28.10.' + yil,
       'yok', '',
-      '', '', 'Karşı dava', yil + '/301', '', ''
+      '', '', 'Karşı dava', yil + '/301', '', '',
+      '', '', '', '', '', '', '', '', ''
     ]);
     rows.push([
       yil, 302, 'Mehmet Kaya', 'XYZ Ticaret A.Ş.', 'Tazminat',
@@ -1195,14 +1415,17 @@
       'yok', '',
       'yok', '',
       '', 'hayır',
-      'Asıl dava', '', '', ''
+      'Asıl dava', '', '', '',
+      'hayır', '', '', '',
+      'evet', 'Almanya', 'Münih Başkonsolosluğu', '10.02.' + yil, ''
     ]);
     rows.push([
       '', yil + '/410', '', '', '',
       'tamam', '20.11.' + yil,
       'yok', '',
       'yok', '',
-      '', '', 'Birleşen dava', yil + '/302', 'Ali Veli', 'Nur A.Ş.'
+      '', '', 'Birleşen dava', yil + '/302', 'Ali Veli', 'Nur A.Ş.',
+      '', '', '', '', '', '', '', '', ''
     ]);
     return rows;
   }
@@ -1212,6 +1435,7 @@
   }
 
   var api = {
+    LIMITS: LIMITS,
     HEADER_LABELS: HEADER_LABELS,
     EXPORT_HEADERS: EXPORT_HEADERS,
     normKey: normKey,
