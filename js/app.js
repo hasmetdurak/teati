@@ -45,13 +45,12 @@
 
   var VIEWS = [
     { key: 'all', label: 'Tüm dosyalar' },
-    { key: 'devam', label: 'Teati devam', dot: 'g' },
-    { key: 'uyari', label: 'Teati bitti – uyarı', dot: 'r' },
-    { key: 'yaklasan', label: 'Ön inceleme yaklaşan', dot: 'o' },
+    { key: 'devam', label: 'Devam edenler', dot: 'g' },
+    { key: 'yaklasan', label: 'Yaklaşanlar', dot: 'o' },
+    { key: 'uyari', label: 'Bitenler', dot: 'r' },
     { key: 'bekletici', label: 'Bekletici meseleler', dot: 'b' },
     { key: 'yurtdisi', label: 'Yurtdışındakiler', dot: 'o' },
-    { key: 'gecmis', label: 'Tarihi geçen', dot: 'r' },
-    { key: 'yapildi', label: 'Yapıldı' }
+    { key: 'gecmis', label: 'Tarihi geçenler', dot: 'r' }
   ];
 
   var VIEW_META = {

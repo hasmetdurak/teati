@@ -7,7 +7,7 @@ Mahkeme kalemleri ve hukuk büroları için dilekçe teatisi, cevap süreleri ve
 
 ## Özellikler
 
-- **Takip görünümleri:** Tüm dosyalar, Teati devam, Teati bitti – uyarı, Ön inceleme yaklaşan, Bekletici meseleler, Yurtdışındakiler, Tarihi geçen ve Yapıldı.
+- **Takip görünümleri:** Tüm dosyalar, Devam edenler, Yaklaşanlar, Bitenler, Bekletici meseleler, Yurtdışındakiler ve Tarihi geçenler.
 - **Dosya yönetimi:** Yeni dosya ekleme, satıra tıklayarak düzenleme, doğrulama ve iki adımlı silme. Tabloda dosyaların solundaki onay kutusuyla tek veya çok dosya seçme; seçim çubuğundan “Seçileni sil” / “Tümünü sil” ile onaylı toplu silme.
 - **Teati adımları:** Asıl, karşı ve birleşen dosyalar için cevap dilekçesi, cevaba cevap ve ikinci cevap tebliğ tarihleri; tebliğ tarihine göre süre sonu hesabı.
 - **HMK süre motoru:** 14 günlük cevap süresi; hafta sonu ve resmî tatil uzaması; adli tatilde (20 Temmuz–31 Ağustos) sürenin 7 Eylül’e uzaması; arefe günü (13:00’ten sonra tatil) uyarısı; basit yargılamada 2. ve 3. adımların kilitlenmesi.
